@@ -16,3 +16,5 @@ class CS(object):
     RPM = 16
     Steer = 17
     TyreRadius = 30
+    WorldPosition = 40
+    AccG = 41

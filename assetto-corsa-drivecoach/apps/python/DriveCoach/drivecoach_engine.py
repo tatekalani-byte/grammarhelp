@@ -20,7 +20,7 @@ try:
 except Exception:  # very old/stripped Python: coach still works, just no saving
     json = None
 
-VERSION = "1.0"
+VERSION = "1.1"
 DATA_VERSION = 1
 
 # --- tunables --------------------------------------------------------------
@@ -119,6 +119,40 @@ def _smooth(seq, half):
     return out
 
 
+def lap_speech(lap_time, delta=None, is_pb=False, reference=False):
+    """What the voice coach says at the line, e.g. '1 42.3. Four tenths down.'"""
+    if not lap_time or lap_time <= 0:
+        return ""
+    lt = round(lap_time, 1)
+    m = int(lt // 60)
+    sec = round(lt - 60 * m, 1)
+    if m and sec < 10:
+        t = "%d oh %.1f" % (m, sec)
+    elif m:
+        t = "%d %.1f" % (m, sec)
+    else:
+        t = "%.1f" % sec
+    if reference:
+        return "%s. Reference lap set." % t
+    if is_pb:
+        return "New personal best. %s." % t
+    if delta is None:
+        return "%s." % t
+    a = abs(delta)
+    word = "down" if delta > 0 else "up"
+    if a < 0.05:
+        return "%s. Matched your best." % t
+    if a < 0.95:
+        tenths = int(round(a * 10))
+        return "%s. %s tenth%s %s." % (t, _NUM_WORDS[tenths].capitalize(),
+                                       "" if tenths == 1 else "s", word)
+    return "%s. %.1f seconds %s." % (t, a, word)
+
+
+_NUM_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven",
+              "eight", "nine", "ten"]
+
+
 # --- raw recording ---------------------------------------------------------
 
 class RawLap(object):
@@ -133,16 +167,22 @@ class RawLap(object):
         self.gear = []
         self.lock = []
         self.spin = []
+        self.x = []
+        self.z = []
+        self.steer = []
+        self.latg = []
         self.in_pit = False
         self.invalid = False
         self.broken = False
 
     def _clear(self):
         for lst in (self.pos, self.t, self.speed, self.gas, self.brake,
-                    self.gear, self.lock, self.spin):
+                    self.gear, self.lock, self.spin, self.x, self.z,
+                    self.steer, self.latg):
             del lst[:]
 
-    def add(self, pos, t, speed, gas, brake, gear, lock=False, spin=False):
+    def add(self, pos, t, speed, gas, brake, gear, lock=False, spin=False,
+            x=0.0, z=0.0, steer=0.0, latg=0.0):
         if self.pos and pos == self.pos[-1] and t == self.t[-1]:
             return  # paused / duplicate frame
         if self.t and t < self.t[-1] - 0.001:
@@ -161,6 +201,10 @@ class RawLap(object):
         self.gear.append(int(gear))
         self.lock.append(bool(lock))
         self.spin.append(bool(spin))
+        self.x.append(float(x))
+        self.z.append(float(z))
+        self.steer.append(float(steer))
+        self.latg.append(float(latg))
 
     def __len__(self):
         return len(self.pos)
@@ -176,6 +220,10 @@ class Lap(object):
         self.gas = [0.0] * n
         self.brake = [0.0] * n
         self.gear = [0] * n
+        self.x = [0.0] * n
+        self.z = [0.0] * n
+        self.steer = [0.0] * n
+        self.latg = [0.0] * n
         self.lock = set()
         self.spin = set()
         self.lap_time = 0.0
@@ -206,6 +254,10 @@ class Lap(object):
             "gas": [round(x, 2) for x in self.gas],
             "brake": [round(x, 2) for x in self.brake],
             "gear": list(self.gear),
+            "x": [round(v, 1) for v in self.x],
+            "z": [round(v, 1) for v in self.z],
+            "steer": [round(v, 1) for v in self.steer],
+            "latg": [round(v, 2) for v in self.latg],
             "lock": sorted(self.lock),
             "spin": sorted(self.spin),
         }
@@ -219,6 +271,10 @@ class Lap(object):
         lap.gas = [float(x) for x in d["gas"]]
         lap.brake = [float(x) for x in d["brake"]]
         lap.gear = [int(x) for x in d["gear"]]
+        for key in ("x", "z", "steer", "latg"):
+            vals = d.get(key)
+            if vals and len(vals) == n:
+                setattr(lap, key, [float(v) for v in vals])
         lap.lock = set(int(x) for x in d.get("lock", []))
         lap.spin = set(int(x) for x in d.get("spin", []))
         lap.lap_time = float(d["lap_time"])
@@ -339,6 +395,10 @@ def build_lap(raw, lap_time, track_len, n):
         lap.gas[k] = raw.gas[i0] * (1 - w) + raw.gas[i1] * w
         lap.brake[k] = raw.brake[i0] * (1 - w) + raw.brake[i1] * w
         lap.gear[k] = raw.gear[i0] if w < 0.5 else raw.gear[i1]
+        lap.x[k] = raw.x[i0] * (1 - w) + raw.x[i1] * w
+        lap.z[k] = raw.z[i0] * (1 - w) + raw.z[i1] * w
+        lap.steer[k] = raw.steer[i0] * (1 - w) + raw.steer[i1] * w
+        lap.latg[k] = raw.latg[i0] * (1 - w) + raw.latg[i1] * w
         if x < x0 or x > x1:
             # outside the data: extrapolate time at the edge speed
             ms = max(sp, 5.0) / 3.6
@@ -392,7 +452,11 @@ def detect_corners(lap, step):
         return corners
     peaks = []
     for k in range(len(minima) - 1):
-        peaks.append(_argmax(v, minima[k], minima[k + 1]))
+        pk = _argmax(v, minima[k], minima[k + 1])
+        # put the boundary a bit before the braking point, so braking early
+        # for the next corner is charged to that corner, not this one
+        margin = min(int(80.0 / step), int(0.3 * (pk - minima[k])))
+        peaks.append(pk - margin)
     bounds = [0] + peaks + [n - 1]
     for k, a in enumerate(minima):
         s = bounds[k]
@@ -407,6 +471,24 @@ def detect_corners(lap, step):
 
 
 # --- per-corner metrics ----------------------------------------------------
+
+def _turn_in(lap, lo, a, hi):
+    """First point where the driver is clearly turning (steering, else lateral G)."""
+    for chan, floor in ((lap.steer, 3.0), (lap.latg, 0.15)):
+        peak = 0.0
+        for i in range(lo, hi + 1):
+            v = abs(chan[i])
+            if v > peak:
+                peak = v
+        if peak < 2.0 * floor:
+            continue  # no usable signal on this channel
+        limit = max(floor, 0.3 * peak)
+        for i in range(lo, a + 1):
+            if abs(chan[i]) >= limit:
+                return i
+        return None
+    return None
+
 
 def corner_metrics(lap, c, step):
     s, a, e, app = c["s"], c["a"], c["e"], c["app"]
@@ -457,6 +539,43 @@ def corner_metrics(lap, c, step):
     m["vmin"] = lap.speed[mn]
     m["gear"] = lap.gear[mn]
 
+    # brake application, release and trail into the turn
+    m["turn_in"] = None
+    m["brake_end"] = None
+    m["trail_m"] = None
+    m["release_m"] = None
+    m["ramp_m"] = None
+    if m["brake_start"] is not None:
+        bs = m["brake_start"]
+        lim = min(e, a + w)
+        end = pk_i
+        j = pk_i
+        miss = 0
+        while j + 1 <= lim:
+            j += 1
+            if lap.brake[j] > 0.05:
+                end = j
+                miss = 0
+            else:
+                miss += 1
+                if miss > maxgap:
+                    break
+        m["brake_end"] = end
+        target = 0.8 * pk
+        k = bs
+        while k < pk_i and lap.brake[k] < target:
+            k += 1
+        m["ramp_m"] = (k - bs) * step
+        last_hi = pk_i
+        for q in range(pk_i, end + 1):
+            if lap.brake[q] >= target:
+                last_hi = q
+        m["release_m"] = (end - last_hi) * step
+        ti = _turn_in(lap, bs, a, lim)
+        m["turn_in"] = ti
+        if ti is not None:
+            m["trail_m"] = (end - ti) * step
+
     thr = None
     for i in range(mn, e + 1):
         if lap.gas[i] >= 0.9:
@@ -487,14 +606,21 @@ def corner_metrics(lap, c, step):
 
 
 class Tip(object):
-    def __init__(self, corner, kind, score, what, fix, short):
+    def __init__(self, corner, kind, score, what, fix, short, say=""):
         self.corner = corner
         self.kind = kind
         self.score = score
         self.what = what
         self.fix = fix
         self.short = short
+        self.say = say or short
         self.loss = 0.0
+        self.apex = 0
+
+    def to_dict(self):
+        return {"corner": self.corner, "apex": self.apex, "kind": self.kind,
+                "what": self.what, "fix": self.fix, "short": self.short,
+                "say": self.say, "loss": round(self.loss, 3)}
 
 
 KIND_LABELS = {
@@ -502,6 +628,9 @@ KIND_LABELS = {
     "brake_early": "braking too early",
     "overcooked": "braking too late / overshooting",
     "soft_brake": "not braking hard enough at first",
+    "slow_application": "building brake pressure too slowly",
+    "no_trail": "releasing the brake before turning in",
+    "abrupt_release": "snapping off the brake",
     "apex_slow": "too slow at the apex",
     "throttle_late": "late to full throttle",
     "no_full_throttle": "never reaching full throttle",
@@ -518,17 +647,19 @@ KIND_LABELS = {
 def compare_corner(num, cur, ref, step):
     """Return candidate Tips explaining why `cur` was slower than `ref`."""
     C = "C%d" % num
+    T = "Turn %d." % num
     tips = []
 
-    def add(kind, score, what, fix, short):
-        tips.append(Tip(num, kind, score, what, fix, short))
+    def add(kind, score, what, fix, short, say):
+        tips.append(Tip(num, kind, score, what, fix, short, say))
 
     if cur["locks"] > ref["locks"]:
         add("lockup", 2.5,
             "Locked a wheel braking for %s." % C,
             "Hit the brake hard at the start, then ease off as you slow - "
             "don't keep full pressure all the way in.",
-            "%s: ease off the brake, lockup" % C)
+            "%s: ease off the brake, lockup" % C,
+            "%s Lockup last lap. Squeeze off the brake as you slow." % T)
 
     cb, rb = cur["brake_start"], ref["brake_start"]
     dv = cur["vmin"] - ref["vmin"]
@@ -539,14 +670,16 @@ def compare_corner(num, cur, ref, step):
             add("brake_early", -d / 10.0,
                 "Braked %d m earlier than your best into %s." % (int(-d), C),
                 "Move your braking point about %d m later." % move,
-                "%s: brake ~%d m later" % (C, move))
+                "%s: brake ~%d m later" % (C, move),
+                "%s Brake about %d metres later." % (T, move))
         elif d >= 8.0 and dv <= -2.0:
             add("overcooked", d / 10.0 + 0.5,
                 "Braked %d m later than your best into %s but were %d km/h "
                 "slower at the apex - you overdid the entry." % (int(d), C, int(-dv)),
                 "Go back to your old braking marker and focus on a clean, "
                 "fast exit.",
-                "%s: brake earlier, nail the exit" % C)
+                "%s: brake earlier, nail the exit" % C,
+                "%s You overdid the entry. Brake a bit earlier, focus on the exit." % T)
         if (cur["peak_brake"] < ref["peak_brake"] - 0.15 and
                 cur["peak_brake"] < 0.85):
             add("soft_brake", (ref["peak_brake"] - cur["peak_brake"]) * 4.0,
@@ -554,27 +687,61 @@ def compare_corner(num, cur, ref, step):
                     int(cur["peak_brake"] * 100), C, int(ref["peak_brake"] * 100)),
                 "Brake harder right at the start of the zone, then bleed it "
                 "off as you turn in.",
-                "%s: hit the brakes harder" % C)
+                "%s: hit the brakes harder" % C,
+                "%s Hit the brakes harder at the start." % T)
+        cr, rr = cur.get("ramp_m"), ref.get("ramp_m")
+        if cr is not None and rr is not None and cr - rr >= 10.0:
+            add("slow_application", (cr - rr) / 12.0,
+                "Took %d m to build brake pressure into %s (best lap: %d m)." % (
+                    int(cr), C, int(rr)),
+                "Get to peak pressure quickly - a firm, fast first squeeze - "
+                "then ease off from there.",
+                "%s: firmer first squeeze" % C,
+                "%s Squeeze the brake harder, sooner." % T)
+        ct_, rt_ = cur.get("trail_m"), ref.get("trail_m")
+        if ct_ is not None and rt_ is not None and ct_ < 0 and rt_ >= 8.0:
+            add("no_trail", 1.4 + min(1.0, rt_ / 30.0),
+                "Released the brake %d m before turning into %s; on your best "
+                "lap you kept a little brake on %d m into the turn." % (
+                    int(-ct_), C, int(rt_)),
+                "Trail the brake: keep some pressure as you turn in and bleed "
+                "it off towards the apex. It keeps weight on the front tyres "
+                "so the car turns.",
+                "%s: trail the brake in" % C,
+                "%s Trail the brake into the turn." % T)
+        cl, rl = cur.get("release_m"), ref.get("release_m")
+        if (cl is not None and rl is not None and cur["peak_brake"] > 0.4 and
+                cl < 6.0 and rl >= 12.0):
+            add("abrupt_release", 1.1,
+                "Came off the brake abruptly into %s (in %d m vs %d m on "
+                "your best)." % (C, int(cl), int(rl)),
+                "Release the pedal smoothly. Snapping off unloads the front "
+                "tyres just as you need them to turn.",
+                "%s: smooth brake release" % C,
+                "%s Ease off the brake smoothly." % T)
     elif cb is not None and rb is None:
         add("brake_early", 1.5,
             "You braked for %s, but on your best lap you didn't need to." % C,
             "Try just a lift (or a lighter dab) - the car can carry more speed.",
-            "%s: just lift, no brake" % C)
+            "%s: just lift, no brake" % C,
+            "%s No brake needed. Just a lift." % T)
     elif cur["lift_start"] is not None and ref["lift_start"] is not None:
         d = (cur["lift_start"] - ref["lift_start"]) * step
         if d <= -10.0:
             add("lift_early", -d / 12.0,
                 "Lifted %d m earlier than your best for %s." % (int(-d), C),
                 "Stay flat a little longer before lifting.",
-                "%s: lift later" % C)
+                "%s: lift later" % C,
+                "%s Stay flat longer before you lift." % T)
 
-    if dv <= -3.0:
+    if dv <= -2.0:
         add("apex_slow", -dv / 3.0,
             "%d km/h slower through the apex of %s (%d vs %d)." % (
                 int(round(-dv)), C, int(cur["vmin"]), int(ref["vmin"])),
             "Release the brake a bit earlier and let the car roll into "
             "the corner - trust the grip.",
-            "%s: carry +%d km/h to apex" % (C, int(round(-dv))))
+            "%s: carry +%d km/h to apex" % (C, int(round(-dv))),
+            "%s Carry more speed to the apex." % T)
 
     ct, rt = cur["thr"], ref["thr"]
     if ct is not None and rt is not None:
@@ -584,13 +751,15 @@ def compare_corner(num, cur, ref, step):
                 "Got to full throttle %d m later than your best out of %s." % (int(d), C),
                 "Start squeezing the power on earlier, as soon as the car "
                 "is pointed at the exit.",
-                "%s: full throttle earlier" % C)
+                "%s: full throttle earlier" % C,
+                "%s Get to full throttle earlier." % T)
     elif ct is None and rt is not None:
         add("no_full_throttle", 1.5,
             "Never got to full throttle on the exit of %s." % C,
             "Commit to the exit - get the wheel straighter so you can "
             "go flat sooner.",
-            "%s: commit to full throttle" % C)
+            "%s: commit to full throttle" % C,
+            "%s Commit to full throttle on exit." % T)
 
     apex_shift = (cur["min_i"] - ref["min_i"]) * step
     dexit = cur["v_exit"] - ref["v_exit"]
@@ -600,7 +769,8 @@ def compare_corner(num, cur, ref, step):
             "lap - usually a sign of turning in too early." % (C, int(-apex_shift)),
             "Turn in a touch later so you can straighten the wheel and get "
             "on the power sooner.",
-            "%s: turn in later" % C)
+            "%s: turn in later" % C,
+            "%s Turn in a little later." % T)
 
     extra = cur["coast"] - ref["coast"]
     if extra >= 0.25:
@@ -608,28 +778,42 @@ def compare_corner(num, cur, ref, step):
             "Coasted %.1f s with no pedals through %s." % (cur["coast"], C),
             "Either stay on the brake a little longer into the corner "
             "(trail braking) or get back on the gas sooner.",
-            "%s: less coasting" % C)
+            "%s: less coasting" % C,
+            "%s No coasting. Brake into it, then straight to the throttle." % T)
 
     if cur["spins"] > ref["spins"]:
         add("wheelspin", 1.5,
             "Wheelspin on the exit of %s." % C,
             "Squeeze the throttle instead of stabbing it, and wait until "
             "the wheel is a little straighter.",
-            "%s: smooth throttle, wheelspin" % C)
+            "%s: smooth throttle, wheelspin" % C,
+            "%s Wheelspin last lap. Squeeze the throttle." % T)
 
     if cur["gear"] > ref["gear"] and (dexit <= -2.0 or dv <= -2.0):
         add("gear_high", 1.3,
             "Took %s in gear %d vs gear %d on your best lap." % (
                 C, cur["gear"], ref["gear"]),
             "Try one more downshift for better drive out of the corner.",
-            "%s: one gear lower (%d)" % (C, ref["gear"]))
+            "%s: one gear lower (%d)" % (C, ref["gear"]),
+            "%s Use gear %d." % (T, ref["gear"]))
 
     if dexit <= -4.0:
         add("exit_slow", -dexit / 5.0,
             "Exit speed %d km/h down on %s - that costs time all the way "
             "down the next straight." % (int(round(-dexit)), C),
             "Prioritise the exit over the entry here.",
-            "%s: focus on exit speed" % C)
+            "%s: focus on exit speed" % C,
+            "%s Focus on exit speed." % T)
+
+    # coasting into the turn after letting go of the brake is the same mistake
+    # as not trail braking: one tip, with the trail-braking fix
+    kinds = [t.kind for t in tips]
+    if "no_trail" in kinds and "coasting" in kinds:
+        nt = tips[kinds.index("no_trail")]
+        co = tips[kinds.index("coasting")]
+        nt.what = "%s Then coasted %.1f s with no pedals." % (nt.what, cur["coast"])
+        nt.score = max(nt.score, co.score + 0.1)
+        tips = [t for t in tips if t.kind != "coasting"]
 
     # slow exit is usually a consequence; only keep it if nothing explains it
     causes = set(t.kind for t in tips)
@@ -644,7 +828,8 @@ def compare_corner(num, cur, ref, step):
             "still slower." % C,
             "Check your line: turn-in point, apex, and use all the "
             "track on exit.",
-            "%s: check your line" % C)
+            "%s: check your line" % C,
+            "%s Check your line here." % T)
     tips.sort(key=lambda t: -t.score)
     return tips
 
@@ -670,6 +855,7 @@ class Coach(object):
         self.session_best = None
         self.laps_done = 0
         self.dirty = False
+        self.last_record = None
 
     # ----- persistence -----
     def load(self):
@@ -750,6 +936,11 @@ class Coach(object):
 
     def live_cue(self, pos):
         """Short tip for the corner you're approaching, from last lap."""
+        tip = self.live_tip(pos)
+        return tip.short if tip is not None else None
+
+    def live_tip(self, pos):
+        """The Tip for the corner you're approaching (from last lap), or None."""
         if not self.corners or not self.last_tips:
             return None
         n1 = self.n - 1
@@ -762,7 +953,7 @@ class Coach(object):
             lo = c["s"] - lead
             hi = c["a"]
             if lo <= idx <= hi or (lo < 0 and idx >= lo + n1):
-                return tip.short
+                return tip
         return None
 
     def corner_at(self, pos):
@@ -779,23 +970,32 @@ class Coach(object):
 
     # ----- lap processing -----
     def lap_completed(self, raw, lap_time, lap_number):
-        """Analyse a finished lap. Returns a list of debrief lines."""
+        """Analyse a finished lap. Returns a list of debrief lines.
+
+        Everything about the lap (for the pit-side viewer) is left in
+        self.last_record.
+        """
         self.laps_done += 1
+        self.last_record = {"number": lap_number, "time": lap_time,
+                            "valid": not raw.invalid, "pit": raw.in_pit,
+                            "status": "", "lap": None, "tips": [], "pb": False,
+                            "debrief": []}
         if not self.track_len:
             est = estimate_track_length(raw)
             if est < 300:
                 return self._set_debrief(["Lap %d: couldn't work out the track "
-                                          "length yet." % lap_number])
+                                          "length yet." % lap_number], "unknown")
             self.track_len = est
             self.n = grid_points(est)
             self.step = est / (self.n - 1)
 
         head = "Lap %d  %s" % (lap_number, fmt_time(lap_time))
         if raw.in_pit:
-            return self._set_debrief([head, "Pit lap - not analysed."])
+            return self._set_debrief([head, "Pit lap - not analysed."], "pit")
         lap, why = build_lap(raw, lap_time, self.track_len, self.n)
         if lap is None:
-            return self._set_debrief([head, "Not analysed: %s." % why])
+            return self._set_debrief([head, "Not analysed: %s." % why], "incomplete")
+        self.last_record["lap"] = lap
         lap.number = lap_number
         lap.when = time.strftime("%Y-%m-%d %H:%M")
         lap.valid = not raw.invalid
@@ -809,7 +1009,7 @@ class Coach(object):
             if not lap.valid:
                 return self._set_debrief(
                     [head, "Lap invalid (track limits) - drive a clean lap "
-                     "to set your reference."] + self._standalone(lap))
+                     "to set your reference."] + self._standalone(lap), "invalid")
             self._adopt_reference(lap)
             lines.append(head + "  - reference set")
             lines.append("Found %d corners (C1-C%d). From next lap I'll "
@@ -818,7 +1018,8 @@ class Coach(object):
             lines.extend(self._standalone(lap))
             self.last_tips = {}
             self.dirty = True
-            return self._set_debrief(lines)
+            self.last_record["pb"] = True
+            return self._set_debrief(lines, "reference")
 
         # compare corner by corner against whichever lap was fastest there
         cur_m = [lap.metrics(c, self.step) for c in self.corners]
@@ -837,6 +1038,7 @@ class Coach(object):
             cands = compare_corner(c["n"], cm, rm, self.step)
             top = cands[0]
             top.loss = loss
+            top.apex = c["a"]
             if len(cands) > 1 and cands[1].kind != "line" and cands[1].score >= 1.0:
                 second = cands[1]
                 top.what = top.what + " " + second.what
@@ -861,6 +1063,7 @@ class Coach(object):
             if lap_time < pb_before:
                 self.pb = lap
                 self.dirty = True
+                self.last_record["pb"] = True
                 if lap_time < self.map_lap_time * (1.0 - REBUILD_MAP_GAIN):
                     map_changed = self._rebuild_map(lap)
             self._prune()
@@ -874,8 +1077,9 @@ class Coach(object):
         if not map_changed:
             for t in tips:
                 self.last_tips[t.corner] = t
-                key = (t.corner, t.kind)
-                self.habits[key] = self.habits.get(key, 0) + 1
+                if t.kind != "line":
+                    key = (t.corner, t.kind)
+                    self.habits[key] = self.habits.get(key, 0) + 1
         else:
             lines.append("Corner map updated from your new PB - now %d corners." %
                          len(self.corners))
@@ -890,10 +1094,15 @@ class Coach(object):
             names = ", ".join("C%d" % k for k in best_ever)
             lines.append("Best ever through: %s" % names)
         lines.extend(self._standalone(lap, brief=True))
-        return self._set_debrief(lines)
+        self.last_record["tips"] = [t.to_dict() for t in tips]
+        return self._set_debrief(lines, "compared" if lap.valid else "invalid")
 
-    def _set_debrief(self, lines):
+    def _set_debrief(self, lines, status=""):
         self.last_debrief = lines
+        rec = getattr(self, "last_record", None)
+        if rec is not None:
+            rec["debrief"] = lines
+            rec["status"] = status
         return lines
 
     def _adopt_reference(self, lap):
@@ -1019,3 +1228,142 @@ class Coach(object):
         if len(out) == 1 and not self.pb:
             out.append("Drive a clean lap to set your reference.")
         return out
+
+
+# --- pit-side viewer export ------------------------------------------------
+#
+# The viewer (viewer/index.html) is a plain web page opened from disk, so it
+# can't read JSON files directly. Each data file is a tiny script instead:
+#   dcLoad("lap", "<session id>", {...});
+# which the page loads with <script> tags. Layout:
+#   viewer/data/sessions.js          list of all sessions
+#   viewer/data/<sid>/session.js     corners, lap list, summary
+#   viewer/data/<sid>/lap_007.js     one lap's telemetry + coaching
+#   viewer/data/<sid>/pb.js          your all-time PB (if loaded from disk)
+
+def safe_name(s):
+    out = []
+    for ch in str(s):
+        out.append(ch if (ch.isalnum() or ch in "-_.") else "_")
+    return "".join(out)[:60] or "unknown"
+
+
+def _r(vals, nd):
+    if nd == 0:
+        return [int(round(v)) for v in vals]
+    return [round(v, nd) for v in vals]
+
+
+def lap_payload(lap, number, lap_time, valid, status, label="", debrief=None,
+                tips=None, pb=False):
+    d = {"n": number, "time": round(lap_time, 3) if lap_time else 0,
+         "valid": bool(valid), "status": status, "label": label, "pb": bool(pb),
+         "debrief": list(debrief or []), "tips": list(tips or [])}
+    if lap is not None:
+        d["when"] = lap.when
+        d["ch"] = {
+            "t": _r(lap.t, 3), "v": _r(lap.speed, 1), "thr": _r(lap.gas, 2),
+            "brk": _r(lap.brake, 2), "gear": list(lap.gear),
+            "steer": _r(lap.steer, 1), "latg": _r(lap.latg, 2),
+            "x": _r(lap.x, 1), "z": _r(lap.z, 1),
+        }
+        d["lock"] = sorted(lap.lock)
+        d["spin"] = sorted(lap.spin)
+    return d
+
+
+class ViewerWriter(object):
+    def __init__(self, viewer_dir, car, track, track_len=0.0, started=None, sid=None):
+        self.root = os.path.join(viewer_dir, "data")
+        self.car = car
+        self.track = track
+        self.started = started or time.strftime("%Y-%m-%d %H:%M")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.sid = sid or "%s_%s_%s" % (stamp, safe_name(car), safe_name(track))
+        self.dir = os.path.join(self.root, self.sid)
+        self.laps = []          # summaries for session.js
+        self.pb_written = None  # lap time of the PB copy in pb.js
+
+    def _write(self, path, kind, payload):
+        if json is None:
+            return
+        if not os.path.isdir(os.path.dirname(path)):
+            os.makedirs(os.path.dirname(path))
+        body = json.dumps(payload, separators=(",", ":"))
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            f.write('dcLoad("%s",%s,%s);\n' % (kind, json.dumps(self.sid), body))
+        if os.path.exists(path):
+            os.remove(path)
+        os.rename(tmp, path)
+
+    def lap_done(self, coach):
+        """Call after Coach.lap_completed(): writes the lap and the session."""
+        rec = coach.last_record
+        if rec is None:
+            return
+        fname = "lap_%03d.js" % rec["number"]
+        payload = lap_payload(rec["lap"], rec["number"], rec["time"], rec["valid"],
+                              rec["status"], debrief=rec["debrief"], tips=rec["tips"],
+                              pb=rec["pb"])
+        self._write(os.path.join(self.dir, fname), "lap", payload)
+        self.laps.append({"n": rec["number"], "time": payload["time"],
+                          "valid": payload["valid"], "status": rec["status"],
+                          "file": fname, "data": rec["lap"] is not None,
+                          "pb": rec["pb"]})
+        self.write_session(coach)
+
+    def write_session(self, coach):
+        pb = None
+        if coach.pb is not None:
+            if coach.pb.from_file:
+                if self.pb_written != coach.pb.lap_time:
+                    label = "All-time PB" + (" (%s)" % coach.pb.when if coach.pb.when else "")
+                    self._write(os.path.join(self.dir, "pb.js"), "lap",
+                                lap_payload(coach.pb, 0, coach.pb.lap_time, True,
+                                            "pb", label=label, pb=True))
+                    self.pb_written = coach.pb.lap_time
+                pb = {"file": "pb.js", "n": 0, "time": round(coach.pb.lap_time, 3)}
+            else:
+                pb = {"file": "lap_%03d.js" % coach.pb.number, "n": coach.pb.number,
+                      "time": round(coach.pb.lap_time, 3)}
+        ideal = coach._ideal_time()
+        valid_times = [l["time"] for l in self.laps if l["valid"] and l["data"]]
+        meta = {"id": self.sid, "car": self.car, "track": self.track,
+                "started": self.started, "laps": len(self.laps),
+                "best": min(valid_times) if valid_times else None}
+        session = {"meta": meta, "version": VERSION,
+                   "track_len": round(coach.track_len, 1), "n": coach.n,
+                   "step": coach.step, "corners": coach.corners,
+                   "laps": self.laps, "pb": pb,
+                   "ideal": round(ideal, 3) if ideal else None,
+                   "summary": coach.summary_lines()}
+        self._write(os.path.join(self.dir, "session.js"), "session", session)
+        try:
+            with open(os.path.join(self.dir, "meta.json"), "w") as f:
+                json.dump(meta, f)
+        except Exception:
+            pass
+        self.write_index()
+
+    def write_index(self):
+        if json is None or not os.path.isdir(self.root):
+            return
+        metas = []
+        for name in os.listdir(self.root):
+            mp = os.path.join(self.root, name, "meta.json")
+            if os.path.isfile(mp):
+                try:
+                    with open(mp) as f:
+                        metas.append(json.load(f))
+                except Exception:
+                    pass
+        metas.sort(key=lambda m: m.get("id", ""), reverse=True)
+        path = os.path.join(self.root, "sessions.js")
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            f.write("dcLoad(\"sessions\",null,%s);\n" % json.dumps(metas[:200], separators=(",", ":")))
+        if os.path.exists(path):
+            os.remove(path)
+        os.rename(tmp, path)
+

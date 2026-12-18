@@ -12,6 +12,7 @@ import drivecoach_engine  # noqa: E402
 FILES = [
     "apps/python/DriveCoach/DriveCoach.py",
     "apps/python/DriveCoach/drivecoach_engine.py",
+    "apps/python/DriveCoach/viewer/index.html",
     "content/gui/icons/DriveCoach_ON.png",
     "content/gui/icons/DriveCoach_OFF.png",
 ]

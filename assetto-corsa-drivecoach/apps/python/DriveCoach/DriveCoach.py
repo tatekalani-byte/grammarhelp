@@ -65,6 +65,8 @@ CS_STEER = _cs("Steer")
 CS_INVALID = _cs("LapInvalidated")
 CS_WHEEL_W = _cs("WheelAngularSpeed")
 CS_TYRE_R = _cs("TyreRadius")
+CS_WORLD = _cs("WorldPosition")
+CS_ACCG = _cs("AccG")
 
 
 def car_state(cs, default=0.0):
@@ -172,6 +174,76 @@ class SlipWatch(object):
         return locked, spin
 
 
+# --- voice coach -------------------------------------------------------------
+
+class Voice(object):
+    """Speaks cues through Windows' built-in speech engine.
+
+    One hidden PowerShell process is started and kept open; each line written
+    to it is spoken straight away (cutting off whatever it was saying), so a
+    cue costs nothing but a short pipe write. If anything about it fails the
+    voice just switches itself off.
+    """
+
+    SCRIPT = ("$ErrorActionPreference='SilentlyContinue';"
+              "Add-Type -AssemblyName System.Speech;"
+              "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+              "$s.Rate=1;"
+              "while($true){$l=[Console]::In.ReadLine();"
+              "if($l -eq $null){break};"
+              "if($l.Length -gt 0){$s.SpeakAsyncCancelAll();[void]$s.SpeakAsync($l)}}")
+    popen = None   # tests swap in a fake
+
+    def __init__(self):
+        self.proc = None
+        self.failed = False
+
+    def _exe(self):
+        root = os.environ.get("SystemRoot", "C:\\Windows")
+        full = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        return full if os.path.isfile(full) else "powershell"
+
+    def _start(self):
+        import base64
+        import subprocess
+        popen = Voice.popen or subprocess.Popen
+        enc = base64.b64encode(self.SCRIPT.encode("utf-16-le")).decode("ascii")
+        kw = {}
+        if os.name == "nt":
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= 1          # STARTF_USESHOWWINDOW
+            si.wShowWindow = 0       # SW_HIDE
+            kw = {"startupinfo": si, "creationflags": 0x08000000}  # CREATE_NO_WINDOW
+        self.proc = popen([self._exe(), "-NoProfile", "-NonInteractive",
+                           "-WindowStyle", "Hidden", "-EncodedCommand", enc],
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, **kw)
+
+    def say(self, text):
+        if self.failed or not text:
+            return False
+        try:
+            if self.proc is None:
+                self._start()
+            line = text.replace("\n", " ").replace("\r", " ")
+            self.proc.stdin.write((line + "\r\n").encode("ascii", "replace"))
+            self.proc.stdin.flush()
+            return True
+        except Exception as e:
+            self.failed = True
+            self.proc = None
+            log("voice disabled: %r" % (e,))
+            return False
+
+    def close(self):
+        if self.proc is not None:
+            try:
+                self.proc.stdin.close()
+            except Exception:
+                pass
+            self.proc = None
+
+
 # --- app state ---------------------------------------------------------------
 
 class App(object):
@@ -197,6 +269,11 @@ class App(object):
         self.error_logged = False
         self.car = ""
         self.track = ""
+        self.writer = None
+        self.voice = Voice()
+        self.voice_on = True
+        self.spoken = set()        # corners already called out this lap
+        self.settings_path = os.path.join(APP_DIR, "settings.json")
 
 
 S = App()
@@ -257,9 +334,14 @@ def acMain(ac_version):
     for i in range(MAX_LINES):
         S.lines.append(_label("", 10, TOP_H + i * LINE_H, 13, WHITE))
 
-    S.buttons["view"] = _button("Session", WIDTH - 250, 6, 80, 22, on_view)
-    S.buttons["compact"] = _button("Compact", WIDTH - 165, 6, 80, 22, on_compact)
-    S.buttons["reset"] = _button("Reset PB", WIDTH - 80, 6, 72, 22, on_reset)
+    load_settings()
+    bx = WIDTH - 5 * 72
+    S.buttons["analyse"] = _button("Analyse", bx, 6, 68, 22, on_analyse)
+    S.buttons["voice"] = _button("Voice on" if S.voice_on else "Voice off",
+                                 bx + 72, 6, 68, 22, on_voice)
+    S.buttons["view"] = _button("Session", bx + 144, 6, 68, 22, on_view)
+    S.buttons["compact"] = _button("Compact", bx + 216, 6, 68, 22, on_compact)
+    S.buttons["reset"] = _button("Reset PB", bx + 288, 6, 68, 22, on_reset)
 
     try:
         S.car = ac.getCarName(0)
@@ -277,6 +359,8 @@ def acMain(ac_version):
         data_dir = os.path.join(APP_DIR, "data")
         save = os.path.join(data_dir, "%s__%s.json" % (safe_name(S.car), safe_name(S.track)))
         S.coach = engine.Coach(track_len, save)
+        S.writer = engine.ViewerWriter(os.path.join(APP_DIR, "viewer"), S.car,
+                                       S.track, track_len)
         if S.coach.load():
             show_lines(["Loaded your PB %s for this car/track (%d corners)." % (
                 engine.fmt_time(S.coach.pb.lap_time), len(S.coach.corners)),
@@ -294,6 +378,9 @@ def acMain(ac_version):
         log("init error: %r" % (e,))
         if S.coach is None:
             S.coach = engine.Coach(0.0, None)
+    if S.compact:
+        S.compact = False
+        on_compact()
     return APP_NAME
 
 
@@ -316,8 +403,11 @@ def acShutdown():
             S.coach.save()
         if S.coach and S.coach.laps_done:
             write_report(["", "=" * 40] + S.coach.summary_lines())
+            if S.writer:
+                S.writer.write_session(S.coach)
     except Exception as e:
         log("shutdown error: %r" % (e,))
+    S.voice.close()
 
 
 # --- per-frame logic ---------------------------------------------------------
@@ -332,6 +422,13 @@ def _update(dt):
     brake = float(car_state(CS_BRAKE, 0.0))
     gear = int(car_state(CS_GEAR, 1)) - 1   # AC: 0 = reverse, 1 = neutral, 2 = 1st
     steer = float(car_state(CS_STEER, 0.0))
+    wx = wz = latg = 0.0
+    wp = car_state(CS_WORLD, None)
+    if isinstance(wp, (tuple, list)) and len(wp) >= 3:
+        wx, wz = float(wp[0]), float(wp[2])
+    g = car_state(CS_ACCG, None)
+    if isinstance(g, (tuple, list)) and len(g) >= 1:
+        latg = float(g[0])
 
     # lap boundaries
     if S.lap_count is None:
@@ -341,6 +438,7 @@ def _update(dt):
             S.pending = (S.raw, FINALIZE_FRAMES, lap_count)
         S.raw = engine.RawLap()
         S.lap_count = lap_count
+        S.spoken = set()
 
     if S.pending is not None:
         raw, left, num = S.pending
@@ -357,7 +455,12 @@ def _update(dt):
         alert("WHEELSPIN", ORANGE)
 
     S.raw.add(pos, lap_ms / 1000.0, speed, gas, brake, gear,
-              locked is not None, spin)
+              locked is not None, spin, wx, wz, steer, latg)
+    if S.voice_on and S.coach is not None:
+        tip = S.coach.live_tip(pos)
+        if tip is not None and tip.corner not in S.spoken:
+            S.spoken.add(tip.corner)
+            S.voice.say(tip.say)
     try:
         if ac.isCarInPitline(0) or ac.isCarInPit(0):
             S.raw.in_pit = True
@@ -377,7 +480,22 @@ def finish_lap(raw, lap_number):
     lap_time = last_ms / 1000.0
     if lap_time <= 0 or (est > 0 and abs(lap_time - est) > 2.0):
         lap_time = est
+    pb_before = S.coach.pb.lap_time if S.coach.pb else None
     lines = S.coach.lap_completed(raw, lap_time, lap_number)
+    rec = S.coach.last_record or {}
+    if S.voice_on and rec.get("lap") is not None:
+        status = rec.get("status")
+        if status == "reference":
+            S.voice.say(engine.lap_speech(lap_time, reference=True))
+        elif status in ("compared", "invalid"):
+            delta = lap_time - pb_before if pb_before else None
+            S.voice.say(engine.lap_speech(lap_time, delta,
+                                          is_pb=rec.get("pb") and status == "compared"))
+    if S.writer:
+        try:
+            S.writer.lap_done(S.coach)
+        except Exception as e:
+            log("viewer export error: %r" % (e,))
     if S.coach.dirty:
         try:
             S.coach.save()
@@ -490,8 +608,62 @@ def on_view(*args):
         show_lines(S.coach.last_debrief or ["No laps analysed yet."])
 
 
+def load_settings():
+    try:
+        import json
+        with open(S.settings_path) as f:
+            d = json.load(f)
+        S.voice_on = bool(d.get("voice", True))
+        S.compact = bool(d.get("compact", False))
+    except Exception:
+        pass
+
+
+def save_settings():
+    try:
+        import json
+        with open(S.settings_path, "w") as f:
+            json.dump({"voice": S.voice_on, "compact": S.compact}, f)
+    except Exception as e:
+        log("settings error: %r" % (e,))
+
+
+def viewer_path():
+    return os.path.join(APP_DIR, "viewer", "index.html")
+
+
+def on_analyse(*args):
+    path = viewer_path()
+    try:
+        if S.writer and S.coach and S.coach.laps_done:
+            S.writer.write_session(S.coach)
+        os.startfile(path)
+        show_lines(["Opened your laps in the browser (DriveCoach analysis).",
+                    "Click a corner on the map for advice, or press",
+                    "'Talk me through' to hear the lap.",
+                    "Refresh the page after more laps."])
+    except Exception as e:
+        log("open viewer: %r" % (e,))
+        show_lines(["Couldn't open the browser automatically. Open this file:",
+                    path])
+
+
+def on_voice(*args):
+    S.voice_on = not S.voice_on
+    if S.voice_on:
+        S.voice.failed = False
+        ok = S.voice.say("Voice coach on.")
+        ac.setText(S.buttons["voice"], "Voice on" if ok else "No voice")
+        if not ok:
+            S.voice_on = False
+    else:
+        ac.setText(S.buttons["voice"], "Voice off")
+    save_settings()
+
+
 def on_compact(*args):
     S.compact = not S.compact
+    save_settings()
     ac.setSize(S.window, WIDTH, COMPACT_H if S.compact else FULL_H)
     ac.setText(S.buttons["compact"], "Full" if S.compact else "Compact")
     vis = 0 if S.compact else 1

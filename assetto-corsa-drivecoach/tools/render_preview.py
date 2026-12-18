@@ -22,6 +22,7 @@ def main(out):
         shutil.copytree(T.APP_SRC, app_dir, ignore=shutil.ignore_patterns("data", "reports"))
         T.ac.reset()
         mod, clock = T.load_app(app_dir)
+        mod.Voice.popen = staticmethod(lambda args, **kw: T.FakeProc(args, **kw))
         mod.acMain("1.16")
         base = S.default_driver()
         mistakes = S.default_driver()
@@ -55,9 +56,11 @@ def main(out):
         for i, lb in enumerate(S_.lines):
             draw(lb, 10, mod.TOP_H + i * mod.LINE_H, 13)
         bf = ImageFont.truetype(FONT, 11 * sc)
-        for key, x, w in (("view", W - 250, 80), ("compact", W - 165, 80), ("reset", W - 80, 72)):
+        bx = W - 5 * 72
+        for i, key in enumerate(("analyse", "voice", "view", "compact", "reset")):
+            x, w = bx + 72 * i, 68
             d.rectangle([x * sc, 6 * sc, (x + w) * sc, 28 * sc], fill=(70, 74, 82, 255))
-            d.text(((x + 8) * sc, 10 * sc), texts[S_.buttons[key]], fill=(230, 230, 230, 255), font=bf)
+            d.text(((x + 6) * sc, 10 * sc), texts[S_.buttons[key]], fill=(230, 230, 230, 255), font=bf)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         img.save(out)
     finally:

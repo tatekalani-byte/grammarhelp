@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DriveCoach lap analysis</title>
+<meta name="claude:search" content="A pit-side lap analysis viewer for Assetto Corsa driving telemetry. Pick a lap, click a corner on the track map to see where time was lost, where to brake and trail brake, and technique advice, with synced speed, throttle, brake and steering traces. It can replay the lap with a ghost of the best lap and talk you through it out loud. Dark pit-wall look, like motorsport telemetry software.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#111317;--bg2:#181b20;--bg3:#22262d;--line:#2c313a;--ink:#eef1f5;--mute:#9aa3b2;
+--you:#ffffff;--ref:#5ab8ff;--brk:#ff4545;--thr:#2fe07a;--trail:#ff9f1a;--coast:#7b8494;--kerb:#e3262b;--gain:#2fe07a;--loss:#ff4545;
+--font:"Titillium Web",system-ui,"Segoe UI",Roboto,Arial,sans-serif}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--font);overflow-x:clip}
+button,select{font:inherit;color:inherit}
+button{background:var(--bg3);border:1px solid var(--line);border-radius:8px;min-height:40px;padding:6px 14px;cursor:pointer}
+button:hover{border-color:#4a5260}
+button:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--ref);outline-offset:2px}
+button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.red{background:var(--kerb);border-color:var(--kerb);color:#fff;font-weight:700}
+select{background:var(--bg3);border:1px solid var(--line);border-radius:8px;min-height:40px;padding:6px 10px;font-size:16px}
+a{color:var(--ref)}
+h1{font-size:clamp(22px,2.4vw,30px);line-height:1.05;margin:0;font-weight:700;letter-spacing:.01em}
+h2{font-size:22px;line-height:1.15;margin:0 0 6px;font-weight:700}
+h3{font-size:15px;margin:18px 0 6px;color:var(--mute);font-weight:600}
+p{margin:0 0 8px}
+small,.mute{color:var(--mute)}
+.kerb{height:8px;background:repeating-linear-gradient(90deg,var(--kerb) 0 28px,#f4f4f4 28px 56px)}
+header{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:12px max(16px,2vw)}
+header .grow{flex:1}
+.chips{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}
+.chip{white-space:nowrap}.chip b{font-size:20px;font-weight:700;margin-left:6px}
+main{display:grid;grid-template-columns:200px minmax(0,1fr) 400px;gap:0;border-top:1px solid var(--line)}
+#laps{border-right:1px solid var(--line);overflow:auto;max-height:calc(100vh - 120px)}
+#laps button{display:grid;grid-template-columns:44px 1fr;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;text-align:left;background:none;padding:8px 12px;gap:0 6px}
+#laps button.sel{background:var(--bg3);box-shadow:inset 4px 0 0 var(--ink)}
+#laps button.isref{box-shadow:inset 4px 0 0 var(--ref)}
+#laps .n{font-weight:700;color:var(--mute)}
+#laps .tm{font-weight:600;font-variant-numeric:tabular-nums}
+#laps .dl{grid-column:2;font-size:13px;color:var(--mute)}
+#laps .bad{opacity:.55}
+.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:4px;padding:0 5px;margin-left:4px;vertical-align:1px}
+.tag.pb{background:#7a3cff;color:#fff}.tag.inv{background:#5a2a2a;color:#ffb3b3}.tag.out{background:var(--bg3);color:var(--mute)}
+#center{display:flex;flex-direction:column;min-height:0}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+.bar label{display:flex;gap:6px;align-items:center;color:var(--mute);font-size:14px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:38px}
+#mapwrap{position:relative;flex:1;min-height:min(62vh,640px);background:radial-gradient(ellipse at 50% 40%,#1c2027 0,#111317 70%)}
+#mapwrap canvas{position:absolute;inset:0;width:100%;height:100%}
+#marks{position:absolute;inset:0;pointer-events:none}
+.cm{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;min-width:44px;min-height:44px;border-radius:22px;padding:2px 8px;line-height:1.05;font-size:14px;font-weight:700;background:rgba(17,19,23,.86);border:2px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.cm small{font-size:12px;font-weight:600}
+.cm.lose{border-color:var(--loss)}.cm.lose small{color:var(--loss)}
+.cm.gain{border-color:var(--gain)}.cm.gain small{color:var(--gain)}
+.cm.sel{background:var(--ink);color:var(--bg);border-color:var(--ink)}.cm.sel small{color:var(--bg)}
+#hud{position:absolute;left:12px;bottom:12px;background:rgba(17,19,23,.9);border-radius:10px;padding:10px 14px;display:none;min-width:220px;font-variant-numeric:tabular-nums}
+#hud .big{font-size:34px;font-weight:700;line-height:1}
+#hud .pedal{height:8px;border-radius:4px;background:var(--bg3);margin-top:4px;overflow:hidden}
+#hud .pedal i{display:block;height:100%}
+#caption{position:absolute;left:50%;top:12px;transform:translateX(-50%);width:min(92%,720px);background:rgba(17,19,23,.94);border-left:6px solid var(--kerb);border-radius:6px;padding:12px 16px;font-size:19px;line-height:1.35;display:none}
+#legend{position:absolute;right:12px;bottom:12px;font-size:13px;color:var(--mute);background:rgba(17,19,23,.8);border-radius:8px;padding:6px 10px}
+#legend i{display:inline-block;width:18px;height:6px;border-radius:3px;margin:0 4px 1px 10px;vertical-align:middle}
+#coach{border-left:1px solid var(--line);padding:16px 18px 28px;overflow:auto;max-height:calc(100vh - 120px)}
+.lossrow{display:grid;grid-template-columns:46px 1fr 64px;gap:8px;align-items:center;width:100%;background:none;border:0;border-radius:6px;padding:4px 6px;min-height:36px;text-align:left}
+.lossrow:hover{background:var(--bg3)}
+.lossrow .trk{height:12px;background:var(--bg3);border-radius:6px;position:relative;overflow:hidden}
+.lossrow .trk i{position:absolute;top:0;bottom:0;border-radius:6px}
+.lossrow .v{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.tip{background:var(--bg2);border-radius:10px;padding:12px 14px;margin:10px 0}
+.tip .fix{color:#ffe08a;margin-top:6px}
+.tip.good{border-left:4px solid var(--gain)}.tip.warn{border-left:4px solid var(--trail)}.tip.bad{border-left:4px solid var(--loss)}
+.cmp{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 56px 56px;gap:2px 8px;align-items:center;font-size:14px;font-variant-numeric:tabular-nums}
+.cmp .hd{color:var(--mute);font-size:13px}
+.cmp .bars{display:grid;gap:2px}
+.cmp .bars i{display:block;height:6px;border-radius:3px}
+.cmp .y{text-align:right}.cmp .r{text-align:right;color:var(--ref)}
+.cmp .diff{grid-column:1/-1;color:var(--mute);font-size:13px;margin:-2px 0 6px}
+.nav{display:flex;gap:8px;margin-top:14px}
+#tele{border-top:1px solid var(--line);padding:6px 0 18px}
+#tele .bar{border:0}
+#trwrap{position:relative;height:430px;margin:0 max(8px,1vw)}
+#trwrap canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y}
+#readout{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+#readout b{color:var(--ink);font-weight:600}
+#empty{display:none;padding:min(12vh,120px) max(16px,6vw);max-width:880px}
+#empty h1{font-size:clamp(30px,4vw,46px);margin-bottom:14px}
+#empty ol{font-size:18px;line-height:1.6}
+.src{font-size:13px;color:var(--mute)}
+.src a{color:var(--mute)}
+#sessbox{display:none}
+#sess-list p{margin:2px 0}
+.lt{display:grid;grid-template-columns:40px 1fr 70px;gap:8px;align-items:center;font-size:14px;font-variant-numeric:tabular-nums}
+.lt .trk{height:10px;background:var(--bg3);border-radius:5px;overflow:hidden}.lt .trk i{display:block;height:100%;background:var(--ref)}
+@media(max-width:1180px){main{grid-template-columns:170px minmax(0,1fr)}#coach{grid-column:1/-1;border-left:0;border-top:1px solid var(--line);max-height:none}}
+@media(max-width:760px){header{gap:8px 10px}header .chips{order:5;flex-basis:100%;gap:4px 14px}.chip b{font-size:17px}header button{padding:6px 10px}
+main{grid-template-columns:minmax(0,1fr)}
+#laps{display:flex;overflow-x:auto;max-height:none;border-right:0;border-bottom:1px solid var(--line)}
+#laps button{flex:none;width:auto;min-width:120px;border-bottom:0;border-right:1px solid var(--line)}
+#mapwrap{min-height:58vh}#trwrap{height:380px}#caption{font-size:17px}.cmp{grid-template-columns:minmax(0,1fr) 70px 52px 52px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="kerb"></div>
+<header>
+  <h1>DriveCoach</h1>
+  <select id="sesspick" aria-label="Session"></select>
+  <div class="chips grow" id="chips"></div>
+  <button id="sessbtn">Session summary</button>
+  <button id="refresh">Refresh</button>
+  <button id="live" aria-pressed="false">Follow new laps</button>
+</header>
+<section id="empty">
+  <h1>No laps yet</h1>
+  <p class="mute">DriveCoach saves every lap you drive here, ready to look through in the pits.</p>
+  <ol>
+    <li>Turn on DriveCoach in Assetto Corsa (Content Manager &rarr; Settings &rarr; Python apps).</li>
+    <li>Drive a few laps. The first clean lap becomes your reference.</li>
+    <li>In the pits, click <b>Analyse</b> in the DriveCoach window, or refresh this page.</li>
+  </ol>
+  <p class="mute" id="emptywhy"></p>
+</section>
+<main id="app">
+  <nav id="laps" aria-label="Laps"></nav>
+  <section id="center">
+    <div class="bar">
+      <label>Your lap <select id="selpick"></select></label>
+      <label>vs <select id="refpick"></select></label>
+      <span class="seg" role="group" aria-label="Colour the track by">
+        <button data-mode="time" class="on">Time lost</button><button data-mode="speed">Speed</button><button data-mode="pedals">Pedals</button>
+      </span>
+      <span class="grow"></span>
+      <button id="play">Replay</button>
+      <select id="rate" aria-label="Replay speed"><option value="1">1x</option><option value="2" selected>2x</option><option value="4">4x</option></select>
+      <button id="talk" class="red">Talk me through</button>
+      <button id="flip" title="If the map looks like a mirror image of the real track, flip it (left/right corner names flip too)">Mirror map</button>
+      <select id="talkscope" aria-label="Which corners to talk through"><option value="lost">Where I lost time</option><option value="all">Every corner</option></select>
+    </div>
+    <div id="mapwrap">
+      <canvas id="map"></canvas><canvas id="mapov"></canvas>
+      <div id="marks"></div>
+      <div id="caption" aria-live="polite"></div>
+      <div id="hud"></div>
+      <div id="legend"></div>
+      <button id="mapwhole" style="position:absolute;right:12px;top:12px;display:none">Whole track</button>
+    </div>
+  </section>
+  <aside id="coach" aria-live="polite"></aside>
+</main>
+<section id="tele">
+  <div class="bar">
+    <b>Telemetry</b>
+    <span id="readout">Hover the traces or the map to read values. Scroll to zoom, drag to pan.</span>
+    <span class="grow"></span>
+    <button id="zoomall">Whole lap</button>
+  </div>
+  <div id="trwrap"><canvas id="tr"></canvas><canvas id="trov"></canvas></div>
+</section>
+<script>
+{
+/* ---------- data loading (works from file:// with plain script tags) ---------- */
+const DB = {sessions: null, session: {}, laps: {}};
+window.dcLoad = (kind, sid, data) => {
+  if (kind === 'sessions') DB.sessions = data;
+  else if (kind === 'session') DB.session[sid] = data;
+  else if (kind === 'lap') { (DB.laps[sid] = DB.laps[sid] || {})[data.n] = data; }
+};
+const BASE = 'data/';
+const loadScript = src => new Promise((ok, fail) => {
+  const s = document.createElement('script');
+  // from disk, browsers cache scripts aggressively: a throwaway query forces a re-read on Refresh
+  s.src = src + (location.protocol === 'file:' ? '?r=' + Date.now() : '');
+  s.onload = () => { s.remove(); ok(); };
+  s.onerror = () => { s.remove(); fail(new Error('could not load ' + src)); };
+  document.head.appendChild(s);
+});
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const esc = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fmtT = s => { if (!(s > 0)) return '--:--.---'; const ms = Math.round(s * 1000); return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0'); };
+const fmtD = d => (d >= 0 ? '+' : '\u2212') + Math.abs(d).toFixed(3);
+const fmtS = d => Math.abs(d) < 0.005 ? '0.00s' : (d > 0 ? '+' : '\u2212') + Math.abs(d).toFixed(2) + 's';
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const COL = {};
+['--you','--ref','--brk','--thr','--trail','--coast','--gain','--loss','--mute','--line','--bg3','--ink','--kerb'].forEach(k => COL[k.slice(2)] = css(k));
+const sayT = s => { const t = Math.round(s * 10) / 10, m = Math.floor(t / 60), r = (t - 60 * m).toFixed(1); return m ? m + (r < 10 ? ' oh ' : ' ') + r : r + ' seconds'; };
+const NUM = ['zero','one','two','three','four','five','six','seven','eight','nine','ten'];
+const lossWords = d => { const a = Math.abs(d); if (a < 0.05) return 'nothing'; if (a < 0.95) { const t = Math.round(a * 10); return NUM[t] + ' tenth' + (t > 1 ? 's' : ''); } return a.toFixed(1) + ' seconds'; };
+
+const store = (k, v) => { try { if (v === undefined) return localStorage.getItem('drivecoach:' + k); localStorage.setItem('drivecoach:' + k, v); } catch (e) { return null; } };
+
+/* ---------- state ---------- */
+const S = {sid: null, sess: null, laps: [], byN: {}, sel: null, ref: null, corner: null, mode: 'time',
+  zoom: null, cursor: null, info: [], geo: null, play: null, talk: null, live: false, view: 'lap'};
+const lapLabel = L => L.n === 0 ? (L.label || 'All-time PB') : 'Lap ' + L.n;
+const hasData = L => L && L.ch && L.ch.t && L.ch.t.length > 10;
+const step = () => S.sess.step;
+
+/* ---------- corner metrics (mirrors the in-game engine) ---------- */
+function metrics(L, c) {
+  L._m = L._m || {};
+  const key = c.s + ':' + c.a + ':' + c.e;
+  if (L._m[key]) return L._m[key];
+  const st = step(), ch = L.ch, br = ch.brk, g = ch.thr, v = ch.v, t = ch.t;
+  const {s, a, e, app} = c;
+  const m = {seg: t[e] - t[s], brakeStart: null, liftStart: null, turnIn: null, brakeEnd: null, trail: null, release: null, ramp: null};
+  const hi = Math.min(a, e);
+  let pk = app; for (let i = app; i <= hi; i++) if (br[i] > br[pk]) pk = i;
+  m.peak = br[pk];
+  const gap = Math.floor(6 / st) + 1;
+  if (m.peak >= 0.1) {
+    let i = pk, j = pk, miss = 0;
+    while (j - 1 >= app) { j--; if (br[j] > 0.05) { i = j; miss = 0; } else if (++miss > gap) break; }
+    m.brakeStart = i;
+  } else if (g[hi] < 0.95) {
+    let i = hi, j = hi, miss = 0;
+    while (j - 1 >= app) { j--; if (g[j] < 0.95) { i = j; miss = 0; } else if (++miss > gap) break; }
+    m.liftStart = i;
+  }
+  const w = Math.floor(60 / st), lo = Math.max(app, a - w), hi2 = Math.min(e, a + w);
+  let mn = lo; for (let i = lo; i <= hi2; i++) if (v[i] < v[mn]) mn = i;
+  m.minI = mn; m.vmin = v[mn]; m.gear = ch.gear[mn];
+  if (m.brakeStart !== null) {
+    const lim = Math.min(e, a + w);
+    let end = pk, j = pk, miss = 0;
+    while (j + 1 <= lim) { j++; if (br[j] > 0.05) { end = j; miss = 0; } else if (++miss > gap) break; }
+    m.brakeEnd = end;
+    const target = 0.8 * m.peak;
+    let k = m.brakeStart; while (k < pk && br[k] < target) k++;
+    m.ramp = (k - m.brakeStart) * st;
+    let lastHi = pk; for (let q = pk; q <= end; q++) if (br[q] >= target) lastHi = q;
+    m.release = (end - lastHi) * st;
+    m.turnIn = turnIn(L, m.brakeStart, a, lim);
+    if (m.turnIn !== null) m.trail = (end - m.turnIn) * st;
+  }
+  m.thr = null; for (let i = mn; i <= e; i++) if (g[i] >= 0.9) { m.thr = i; break; }
+  m.pickup = null; for (let i = (m.brakeEnd !== null ? m.brakeEnd : lo); i <= e; i++) if (g[i] > 0.15) { m.pickup = i; break; }
+  m.hesitate = false;
+  if (m.pickup !== null && m.thr !== null) { let up = false; for (let i = m.pickup; i < m.thr; i++) { if (g[i] > 0.3) up = true; else if (up && g[i] < 0.05) { m.hesitate = true; break; } } }
+  m.vExit = v[Math.min(e, a + Math.floor(120 / st))];
+  let coast = 0; for (let i = s; i < e; i++) if (g[i] < 0.1 && br[i] < 0.05 && v[i] > 30) coast += t[i + 1] - t[i];
+  m.coast = coast;
+  m.locks = (L.lock || []).filter(i => i >= app && i <= Math.min(e, a + w)).length;
+  m.spins = (L.spin || []).filter(i => i >= Math.max(s, a - w) && i <= e).length;
+  return (L._m[key] = m);
+}
+function turnIn(L, lo, a, hi) {
+  for (const [chan, floor] of [[L.ch.steer, 3], [L.ch.latg, 0.15]]) {
+    if (!chan) continue;
+    let peak = 0; for (let i = lo; i <= hi; i++) peak = Math.max(peak, Math.abs(chan[i]));
+    if (peak < 2 * floor) continue;
+    const lim = Math.max(floor, 0.3 * peak);
+    for (let i = lo; i <= a; i++) if (Math.abs(chan[i]) >= lim) return i;
+    return null;
+  }
+  return null;
+}
+
+/* ---------- corner character from the reference lap ---------- */
+function geoOk(L) { if (!hasData(L) || !L.ch.x) return false; const x = L.ch.x, z = L.ch.z; let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; for (let i = 0; i < x.length; i += 7) { a = Math.min(a, x[i]); b = Math.max(b, x[i]); c = Math.min(c, z[i]); d = Math.max(d, z[i]); } return (b - a) > 50 && (d - c) > 50; }
+function buildInfo() {
+  const R = S.byN[S.ref] && hasData(S.byN[S.ref]) ? S.byN[S.ref] : S.byN[S.sel];
+  const G = S.geo, cs = S.sess.corners, st = step(), n = S.sess.n;
+  let vmax = 0; for (const v of R.ch.v) vmax = Math.max(vmax, v);
+  const ms = cs.map(c => metrics(R, c));
+  const brakeAt = k => { const m = ms[k]; return m.brakeStart !== null ? m.brakeStart : (m.liftStart !== null ? m.liftStart : cs[k].s); };
+  const exitAt = k => ms[k].thr !== null ? ms[k].thr : cs[k].a;
+  S.info = cs.map((c, k) => {
+    let ang = 0;
+    if (G) {
+      const x = G.ch.x, z = G.ch.z, d = Math.max(2, Math.round(8 / st));
+      const i0 = Math.max(c.app, c.a - Math.round(150 / st)), i1 = Math.min(c.e, c.a + Math.round(150 / st));
+      for (let i = i0; i + 2 * d <= i1; i += d) {
+        const ax = x[i + d] - x[i], az = z[i + d] - z[i], bx = x[i + 2 * d] - x[i + d], bz = z[i + 2 * d] - z[i + d];
+        ang += Math.atan2(ax * bz - az * bx, ax * bx + az * bz);
+      }
+    }
+    const deg = ang * 180 / Math.PI * (S.flip ? -1 : 1);
+    const after = ((k + 1 < cs.length ? brakeAt(k + 1) : brakeAt(0) + n - 1) - exitAt(k)) * st;
+    const before = (brakeAt(k) - (k > 0 ? exitAt(k - 1) : exitAt(cs.length - 1) - (n - 1))) * st;
+    const ratio = ms[k].vmin / vmax;
+    const speed = ratio < 0.42 ? 'slow' : ratio < 0.68 ? 'medium' : 'fast';
+    const hair = Math.abs(deg) > 130 && speed === 'slow';
+    let type = 'balanced';
+    if (after >= 350 && after >= before * 0.8) type = 'exit';
+    else if (before >= 350 && after < 250) type = 'entry';
+    else if (after < 160 && before < 160) type = 'link';
+    return {deg, dir: !G || Math.abs(deg) < 15 ? '' : deg > 0 ? 'right' : 'left', speed, hair, type, after, before, vmin: ms[k].vmin};
+  });
+  const longest = S.info.reduce((b, f, i) => f.after > S.info[b].after ? i : b, 0);
+  S.info[longest].key = true;
+}
+function cornerName(k) {
+  const f = S.info[k];
+  const shape = f.hair ? 'hairpin' : (f.speed + (f.dir ? ' ' + f.dir + '-hander' : ' corner'));
+  return shape;
+}
+const TYPE = {
+  exit: 'Exit corner: leads onto a long straight',
+  entry: 'Entry corner: comes at the end of a long straight',
+  link: 'Linking corner: sits between other corners',
+  balanced: 'Medium straights either side'
+};
+
+/* ---------- racing knowledge: technique notes for a corner ---------- */
+const SRC = {
+  trail: ['Driver61: How to trail brake', 'https://driver61.com/uni/trail-braking/'],
+  types: ['Allen Berg Racing Schools: the three corner types', 'https://www.allenbergracingschools.com/expert-advice/race-tracks-three-corners-types/'],
+  prio: ['Driver61: Prioritising circuit corners', 'https://driver61.com/uni/prioritising-corners/'],
+  tech: ['Driver61: Different corners and techniques', 'https://driver61.com/uni/different-corner-technique/'],
+  entryexit: ['Blayze: Entry vs exit speed corners', 'https://blayze.io/blog/car-racing/entry-vs-exit-speed-corners-which-one-is-it'],
+  mistakes: ['Driver61: The biggest sim racing mistakes', 'https://driver61.com/sim-racing/biggest-sim-racing-mistakes/'],
+  wiki: ['Wikipedia: Trail braking', 'https://en.wikipedia.org/wiki/Trail_braking']
+};
+function technique(k, m, r) {
+  const f = S.info[k], out = [], st = step();
+  const add = (cls, head, body, src, say) => out.push({cls, head, body, src, say: say || head});
+  // what this corner is about
+  if (f.type === 'exit') add('', 'Exit is everything here', 'This corner leads onto ' + Math.round(f.after) + ' m of straight, so every km/h you carry out of it pays off all the way down. Give up a little entry speed if you need to: turn in a bit later, aim for a late apex and get to full throttle as early as possible.' + (f.key ? ' It feeds the longest straight on the lap, which makes it the most important corner to get right.' : ''), ['prio', 'types'], 'This corner leads onto a long straight, so the exit matters most. Late apex, early throttle.');
+  else if (f.type === 'entry') add('', 'Win time on the brakes', 'It comes after ' + Math.round(f.before) + ' m of straight and the next straight is short, so the time is in the braking zone. Brake as late as you can, carry speed to the apex and don\u2019t worry about a perfect exit.', ['types', 'entryexit'], 'This corner is at the end of a long straight, so the time is in the braking zone.');
+  else if (f.type === 'link') add('', 'Set up the next corner', 'Short straights on both sides. Don\u2019t chase speed here at the cost of the following corner. Place the car where it makes the next corner\u2019s exit easiest.', ['prio', 'types'], 'This one links corners together. Set up the next corner.');
+  if (f.hair) add('', 'Hairpin technique', 'Brake hard in a straight line, keep a little brake on as you turn to help the car rotate, take a late apex and straighten the wheel early so you can go to full throttle.', ['tech']);
+  else if (f.speed === 'fast') add('', 'Fast corner: minimum speed is king', 'Use as little brake as possible, often just a lift or a light brush. Keep the inputs smooth, because every correction scrubs speed you can\u2019t get back.', ['tech']);
+  if (!m) return out;
+  // braking
+  if (m.brakeStart !== null) {
+    if (m.peak < 0.6) add('warn', 'Brake harder at the start', 'Peak brake was only ' + Math.round(m.peak * 100) + '%. The car can usually take full pressure at the start of the zone, when it\u2019s fastest and most loaded. Build pressure fast, then ease off.', ['mistakes']);
+    else if (m.ramp !== null && m.ramp > 15) add('warn', 'Faster first squeeze', 'It took ' + Math.round(m.ramp) + ' m to reach peak brake pressure. A slow build-up effectively moves your braking point earlier. Hit the pedal firmly and quickly, then modulate.', ['mistakes']);
+    if (m.trail !== null && m.trail < 0 && f.speed !== 'fast') {
+      const co = m.coast > 0.15 ? ' and coasted for ' + m.coast.toFixed(1) + ' s' : '';
+      add('bad', 'Trail the brake into the turn', 'You finished braking ' + Math.round(-m.trail) + ' m before turning in' + co + '. Instead, keep some brake on as you start to turn and bleed it off as the steering goes on, reaching zero near the apex. The weight stays on the front tyres, so the car turns in sharply and you don\u2019t waste time coasting.', ['trail', 'wiki'], 'You let go of the brake before turning in. Trail the brake into the corner and bleed it off towards the apex.');
+    } else if (m.trail !== null && m.trail >= 8) {
+      add('good', 'Good trail braking', 'You carried the brake ' + Math.round(m.trail) + ' m past turn-in and released it over ' + Math.round(m.release || 0) + ' m. Keep that smooth taper.', ['trail']);
+    }
+    if (m.release !== null && m.release < 6 && m.peak > 0.4) add('warn', 'Smoother brake release', 'You came off the brake abruptly (' + Math.round(m.release) + ' m). Releasing smoothly keeps the front loaded while you turn. A snap release makes the nose pop up and the car understeer.', ['trail']);
+    if (r && r.brakeStart !== null) {
+      const d = (m.brakeStart - r.brakeStart) * st;
+      if (d <= -8) add('bad', 'Brake later', 'You braked ' + Math.round(-d) + ' m earlier than ' + lapLabel(S.byN[S.ref]) + '. Move your marker about ' + (5 * Math.max(1, Math.round(-d * 0.7 / 5))) + ' m later, a few metres at a time.', ['mistakes'], 'Brake about ' + (5 * Math.max(1, Math.round(-d * 0.7 / 5))) + ' metres later.');
+    }
+  }
+  if (m.locks) add('bad', 'Lockup', 'A wheel locked under braking. Brake hard at first, then release some pressure as the speed drops, because the tyres can take less brake as the car slows and you start to turn.', ['mistakes']);
+  // throttle
+  if (m.hesitate) add('warn', 'Commit to the throttle', 'You picked up the throttle, then lifted again before going to full. Pick up once, smoothly, when you can keep adding throttle all the way to the exit.', ['mistakes']);
+  if (m.spins) add('bad', 'Wheelspin on exit', 'The driven wheels spun. Squeeze the throttle progressively as you unwind the steering, instead of stabbing it.', ['mistakes']);
+  if (m.coast > 0.3 && !(m.trail !== null && m.trail < 0)) add('warn', 'Coasting', m.coast.toFixed(1) + ' s with no pedal pressed. Every moment off both pedals is time lost: brake into the corner, then go straight to the throttle.', ['mistakes']);
+  return out;
+}
+
+/* ---------- comparisons ---------- */
+function rows(k) {
+  const c = S.sess.corners[k], A = S.byN[S.sel], B = S.byN[S.ref], st = step();
+  const m = metrics(A, c), r = B && hasData(B) ? metrics(B, c) : null;
+  const toApex = i => i === null ? null : Math.round((c.a - i) * st);
+  const afterApex = i => i === null ? null : Math.round((i - c.a) * st);
+  const R = [
+    ['Brake point (m before apex)', toApex(m.brakeStart), r && toApex(r.brakeStart), 'higher = earlier', 'm'],
+    ['Peak brake', Math.round(m.peak * 100), r && Math.round(r.peak * 100), '', '%'],
+    ['Trail past turn-in', m.trail === null ? null : Math.round(m.trail), r && (r.trail === null ? null : Math.round(r.trail)), '', 'm'],
+    ['Apex speed', Math.round(m.vmin), r && Math.round(r.vmin), '', 'km/h'],
+    ['Gear at apex', m.gear, r && r.gear, '', ''],
+    ['Full throttle (m after apex)', afterApex(m.thr), r && afterApex(r.thr), 'lower = earlier', 'm'],
+    ['Exit speed', Math.round(m.vExit), r && Math.round(r.vExit), '', 'km/h'],
+    ['Coasting', +m.coast.toFixed(1), r && +r.coast.toFixed(1), '', 's']
+  ];
+  return {m, r, R};
+}
+function segLoss(k) {
+  const c = S.sess.corners[k], A = S.byN[S.sel], B = S.byN[S.ref];
+  if (!hasData(A) || !hasData(B)) return 0;
+  return (A.ch.t[c.e] - A.ch.t[c.s]) - (B.ch.t[c.e] - B.ch.t[c.s]);
+}
+
+/* ---------- lap list, pickers, chips ---------- */
+function renderPickers() {
+  const opts = S.laps.filter(hasData).map(L => '<option value="' + L.n + '">' + esc(lapLabel(L) + '  ' + fmtT(L.time)) + (L.valid ? '' : ' (invalid)') + '</option>').join('');
+  $('selpick').innerHTML = opts; $('refpick').innerHTML = opts;
+  $('selpick').value = S.sel; $('refpick').value = S.ref;
+  const best = bestLap();
+  $('laps').innerHTML = S.laps.map(L => {
+    const d = hasData(L) && best ? L.time - best.time : null;
+    const tags = (L.n === (best && best.n) ? '<span class="tag pb">Best</span>' : '') + (L.n === 0 ? '<span class="tag pb">PB</span>' : '') +
+      (!L.valid ? '<span class="tag inv">Invalid</span>' : '') + (!hasData(L) ? '<span class="tag out">' + esc(L.status === 'pit' ? 'Pit' : 'Out lap') + '</span>' : '');
+    return '<button data-n="' + L.n + '" class="' + (L.n === S.sel ? 'sel ' : '') + (L.n === S.ref ? 'isref ' : '') + (hasData(L) ? '' : 'bad') + '"' + (hasData(L) ? '' : ' disabled') + '>' +
+      '<span class="n">' + (L.n === 0 ? 'PB' : 'L' + L.n) + '</span><span class="tm">' + esc(fmtT(L.time)) + tags + '</span>' +
+      '<span class="dl">' + (d === null ? esc(L.status === 'pit' ? 'not analysed' : 'not a full lap') : d === 0 ? 'fastest' : esc(fmtS(d))) + (L.n === S.ref ? ' \u00b7 comparing' : '') + '</span></button>';
+  }).join('');
+  const A = S.byN[S.sel];
+  const sessBest = S.laps.filter(L => L.n !== 0 && L.valid && hasData(L)).sort((a, b) => a.time - b.time)[0];
+  const chip = (k, v) => '<span class="chip"><span class="mute">' + k + '</span><b>' + esc(v) + '</b></span>';
+  $('chips').innerHTML = chip('Session best', sessBest ? fmtT(sessBest.time) : '--') +
+    (S.sess.pb ? chip('PB', fmtT(S.sess.pb.time)) : '') +
+    (S.sess.ideal ? chip('Ideal', fmtT(S.sess.ideal)) : '') +
+    chip('Laps', S.laps.filter(L => L.n !== 0).length);
+}
+function bestLap() { return S.laps.filter(L => L.valid && hasData(L)).sort((a, b) => a.time - b.time)[0]; }
+
+/* ---------- map ---------- */
+const MAP = {T: null, pts: null};
+function mapXY(i) { return MAP.pts ? MAP.pts[i] : [0, 0]; }
+function mapFocus() {
+  // the stretch of track to fit: the selected corner (braking to exit), or all of it
+  const n = S.sess.n;
+  if (S.corner === null || S.mapWhole || S.play) return [0, n - 1];
+  const c = S.sess.corners[S.corner], st = step(), {m, r} = rows(S.corner);
+  const starts = [c.a - Math.round(120 / st), m.brakeStart, r && r.brakeStart].filter(v => v !== null && v !== undefined);
+  const ends = [c.a + Math.round(60 / st), m.thr, r && r.thr].filter(v => v !== null && v !== undefined);
+  return [Math.max(0, Math.min(...starts) - Math.round(60 / st)), Math.min(n - 1, Math.max(...ends) + Math.round(120 / st))];
+}
+function layoutMap() {
+  const cv = $('map'), W = cv.clientWidth, H = cv.clientHeight, G = S.geo;
+  if (!G || !W || !H) { MAP.pts = null; return; }
+  const x = G.ch.x, z = G.ch.z, [f0, f1] = mapFocus();
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let i = f0; i <= f1; i++) { x0 = Math.min(x0, x[i]); x1 = Math.max(x1, x[i]); z0 = Math.min(z0, z[i]); z1 = Math.max(z1, z[i]); }
+  const minSpan = 220;
+  if (x1 - x0 < minSpan) { const c = (x0 + x1) / 2; x0 = c - minSpan / 2; x1 = c + minSpan / 2; }
+  if (z1 - z0 < minSpan) { const c = (z0 + z1) / 2; z0 = c - minSpan / 2; z1 = c + minSpan / 2; }
+  const pad = Math.max(64, Math.min(W, H) * 0.1), padB = pad + 30;
+  const sc = Math.min((W - 2 * pad) / (x1 - x0 || 1), (H - pad - padB) / (z1 - z0 || 1));
+  const ox = (W - (x1 - x0) * sc) / 2, oz = pad + (H - pad - padB - (z1 - z0) * sc) / 2;
+  MAP.pts = x.map((xv, i) => [S.flip ? W - (ox + (xv - x0) * sc) : ox + (xv - x0) * sc, oz + (z[i] - z0) * sc]);
+  MAP.sc = sc; MAP.W = W; MAP.H = H;
+  MAP.zoomed = f0 !== 0 || f1 !== S.sess.n - 1;
+  $('mapwhole').style.display = S.corner !== null && !S.play ? 'block' : 'none';
+  $('mapwhole').textContent = S.mapWhole ? 'Zoom to corner' : 'Whole track';
+}
+function sizeCanvas(cv) {
+  const r = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * r) || cv.height !== Math.round(H * r)) { cv.width = Math.round(W * r); cv.height = Math.round(H * r); }
+  const c = cv.getContext('2d'); c.setTransform(r, 0, 0, r, 0, 0); return c;
+}
+function lossRate() {
+  const A = S.byN[S.sel], B = S.byN[S.ref], n = S.sess.n, out = new Float32Array(n);
+  if (!hasData(A) || !hasData(B)) return out;
+  const raw = new Float32Array(n);
+  for (let i = 0; i < n - 1; i++) raw[i] = (A.ch.t[i + 1] - A.ch.t[i]) - (B.ch.t[i + 1] - B.ch.t[i]);
+  const h = Math.max(2, Math.round(10 / step()));
+  let acc = 0; const pre = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) { acc += raw[i]; pre[i + 1] = acc; }
+  for (let i = 0; i < n; i++) { const lo = Math.max(0, i - h), hi = Math.min(n, i + h + 1); out[i] = (pre[hi] - pre[lo]) / (hi - lo); }
+  return out;
+}
+function mix(a, b, f) { const p = s => [1, 3, 5].map(k => parseInt(s.slice(k, k + 2), 16)); const A = p(a), B = p(b); return 'rgb(' + A.map((v, i) => Math.round(v + (B[i] - v) * f)).join(',') + ')'; }
+function segColor(i, ctx) {
+  const A = S.byN[S.sel];
+  if (S.mode === 'speed') { const f = clamp((A.ch.v[i] - ctx.vmin) / (ctx.vmax - ctx.vmin || 1), 0, 1); return f < 0.5 ? mix('#ff3030', '#ffd400', f * 2) : mix('#ffd400', '#ffffff', (f - 0.5) * 2); }
+  if (S.mode === 'pedals') {
+    const b = A.ch.brk[i], g = A.ch.thr[i], turning = A.ch.steer && Math.abs(A.ch.steer[i]) > ctx.steerLim;
+    if (b > 0.05) return turning ? COL.trail : COL.brk;
+    if (g >= 0.9) return COL.thr;
+    if (g > 0.1) return '#1fa3a0';
+    return A.ch.v[i] > 30 ? COL.coast : '#444';
+  }
+  const r = ctx.rate[i] / ctx.rmax;
+  if (Math.abs(r) < 0.08) return '#8a93a6';
+  return r > 0 ? mix('#8a93a6', COL.loss, clamp(r, 0, 1)) : mix('#8a93a6', COL.gain, clamp(-r, 0, 1));
+}
+function drawMap() {
+  const cv = $('map'), c = sizeCanvas(cv), W = cv.clientWidth, H = cv.clientHeight;
+  c.clearRect(0, 0, W, H);
+  if (!MAP.pts) { c.fillStyle = COL.mute; c.font = '16px ' + css('--font'); c.fillText('No position data for this lap, so there is no map. The traces below still work.', 20, 40); renderMarks(); return; }
+  const P = MAP.pts, n = P.length, A = S.byN[S.sel];
+  const lw = clamp(MAP.sc * 9, 6, 14);
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  c.strokeStyle = '#2a2f37'; c.lineWidth = lw + 8; c.beginPath(); P.forEach((p, i) => i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])); c.closePath(); c.stroke();
+  // selected corner zone
+  if (S.corner !== null) {
+    const cn = S.sess.corners[S.corner];
+    c.strokeStyle = 'rgba(255,255,255,.16)'; c.lineWidth = lw + 22; c.beginPath();
+    for (let i = cn.app; i <= cn.e; i++) i === cn.app ? c.moveTo(P[i][0], P[i][1]) : c.lineTo(P[i][0], P[i][1]); c.stroke();
+  }
+  const ctx = {rate: lossRate(), rmax: 0, vmin: Infinity, vmax: 0, steerLim: 0};
+  for (let i = 0; i < n; i++) { ctx.rmax = Math.max(ctx.rmax, Math.abs(ctx.rate[i])); ctx.vmin = Math.min(ctx.vmin, A.ch.v[i]); ctx.vmax = Math.max(ctx.vmax, A.ch.v[i]); if (A.ch.steer) ctx.steerLim = Math.max(ctx.steerLim, Math.abs(A.ch.steer[i])); }
+  ctx.steerLim *= 0.12; ctx.rmax = ctx.rmax || 1;
+  c.lineWidth = lw;
+  let run = null, col = null;
+  for (let i = 0; i < n - 1; i++) {
+    const k = segColor(i, ctx);
+    if (k !== col) { if (run) c.stroke(); c.strokeStyle = col = k; c.beginPath(); c.moveTo(P[i][0], P[i][1]); run = true; }
+    c.lineTo(P[i + 1][0], P[i + 1][1]);
+  }
+  c.stroke();
+  // start/finish
+  const a = P[0], b = P[Math.min(n - 1, 4)], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
+  c.strokeStyle = '#fff'; c.lineWidth = 4; c.beginPath(); c.moveTo(a[0] - nx * (lw + 6), a[1] - ny * (lw + 6)); c.lineTo(a[0] + nx * (lw + 6), a[1] + ny * (lw + 6)); c.stroke();
+  c.fillStyle = COL.mute; c.font = '600 13px ' + css('--font'); c.fillText('Start', a[0] + nx * (lw + 12), a[1] + ny * (lw + 12));
+  // braking markers for the selected corner
+  if (S.corner !== null) {
+    const {m, r} = rows(S.corner);
+    const flag = (i, color, text, side) => {
+      if (i === null || i === undefined) return;
+      const p = P[i], q = P[Math.min(n - 1, i + 2)], ddx = q[0] - p[0], ddy = q[1] - p[1], LL = Math.hypot(ddx, ddy) || 1;
+      const ox = -ddy / LL * side * (lw + 18), oy = ddx / LL * side * (lw + 18);
+      c.strokeStyle = color; c.lineWidth = 3; c.beginPath(); c.moveTo(p[0], p[1]); c.lineTo(p[0] + ox, p[1] + oy); c.stroke();
+      c.fillStyle = color; c.beginPath(); c.arc(p[0], p[1], 5, 0, 7); c.fill();
+      c.font = '700 13px ' + css('--font'); const tw = c.measureText(text).width;
+      const tx = p[0] + ox * 1.15 - (ox < 0 ? tw : 0), ty = p[1] + oy * 1.15 + 4;
+      c.fillStyle = 'rgba(17,19,23,.85)'; c.fillRect(tx - 4, ty - 14, tw + 8, 19); c.fillStyle = color; c.fillText(text, tx, ty);
+    };
+    flag(m.brakeStart, COL.brk, 'You brake', -1);
+    if (r) flag(r.brakeStart, COL.ref, 'Best brakes', 1);
+    if (m.turnIn !== null) flag(m.turnIn, COL.trail, 'Turn in', -1);
+    if (m.thr !== null) flag(m.thr, COL.thr, 'Full throttle', -1);
+    if (r && r.thr !== null) flag(r.thr, COL.ref, 'Best full throttle', 1);
+  }
+  renderMarks();
+}
+function renderMarks() {
+  const box = $('marks');
+  if (!MAP.pts) { box.innerHTML = ''; return; }
+  const P = MAP.pts, n = P.length, lw = clamp(MAP.sc * 9, 6, 14);
+  box.innerHTML = S.sess.corners.map((cn, k) => {
+    const pp = P[cn.a];
+    if (pp[0] < 10 || pp[1] < 10 || pp[0] > MAP.W - 10 || pp[1] > MAP.H - 10) return '';
+    if (MAP.zoomed && k === S.corner) return '';  // the panel names it; keep the flags readable
+    const i = cn.a, p = P[i], q = P[Math.min(n - 1, i + 3)], o = P[Math.max(0, i - 3)];
+    const dx = q[0] - o[0], dy = q[1] - o[1], L = Math.hypot(dx, dy) || 1;
+    const side = S.info[k] && S.info[k].deg > 0 ? -1 : 1; // outside of the turn
+    const off = lw + 30, x = p[0] - dy / L * off * side, y = p[1] + dx / L * off * side;
+    const d = segLoss(k), cls = (k === S.corner ? 'sel ' : '') + (d > 0.05 ? 'lose' : d < -0.05 ? 'gain' : '');
+    return '<button class="cm ' + cls + '" data-k="' + k + '" style="left:' + x.toFixed(1) + 'px;top:' + y.toFixed(1) + 'px" aria-label="Corner ' + cn.n + '">C' + cn.n + (Math.abs(d) >= 0.05 ? '<small>' + esc(fmtS(d)) + '</small>' : '') + '</button>';
+  }).join('');
+  $('legend').innerHTML = S.mode === 'time' ? '<i style="background:' + COL.gain + '"></i>gaining<i style="background:#8a93a6"></i>same<i style="background:' + COL.loss + '"></i>losing time vs ' + esc(lapLabel(S.byN[S.ref])) :
+    S.mode === 'speed' ? '<i style="background:#ff3030"></i>slow<i style="background:#ffd400"></i><i style="background:#fff"></i>fast' :
+    '<i style="background:' + COL.brk + '"></i>brake<i style="background:' + COL.trail + '"></i>trail brake<i style="background:' + COL.coast + '"></i>coast<i style="background:#1fa3a0"></i>part throttle<i style="background:' + COL.thr + '"></i>full';
+}
+function drawMapOverlay() {
+  const cv = $('mapov'), c = sizeCanvas(cv);
+  c.clearRect(0, 0, cv.clientWidth, cv.clientHeight);
+  if (!MAP.pts) return;
+  const dot = (i, color, r) => { const p = MAP.pts[clamp(Math.round(i), 0, MAP.pts.length - 1)]; c.fillStyle = color; c.strokeStyle = '#111'; c.lineWidth = 3; c.beginPath(); c.arc(p[0], p[1], r, 0, 7); c.fill(); c.stroke(); };
+  if (S.play && S.play.ghost !== null) dot(S.play.ghost, COL.ref, 8);
+  if (S.cursor !== null) dot(S.cursor, COL.you, 9);
+}
+
+/* ---------- telemetry traces ---------- */
+const STRIPS = [
+  {key: 'delta', label: '\u0394 time (s)', h: 1},
+  {key: 'v', label: 'Speed (km/h)', h: 1.6},
+  {key: 'thr', label: 'Throttle', h: 0.9},
+  {key: 'brk', label: 'Brake', h: 0.9},
+  {key: 'gear', label: 'Gear', h: 0.7},
+  {key: 'steer', label: 'Steering', h: 0.9}
+];
+const TR = {x0: 64, lay: []};
+function zoomRange() { return S.zoom || [0, S.sess.n - 1]; }
+function deltaArr(A, B) { const n = S.sess.n, o = new Float32Array(n), t0 = A.ch.t[0] - B.ch.t[0]; for (let i = 0; i < n; i++) o[i] = A.ch.t[i] - B.ch.t[i] - t0; return o; }
+function drawTraces() {
+  const cv = $('tr'), c = sizeCanvas(cv), W = cv.clientWidth, H = cv.clientHeight;
+  c.clearRect(0, 0, W, H);
+  const A = S.byN[S.sel], B = S.byN[S.ref];
+  if (!hasData(A)) return;
+  const [i0, i1] = zoomRange(), x0 = TR.x0, xw = W - x0 - 8, X = i => x0 + (i - i0) / (i1 - i0) * xw;
+  const tot = STRIPS.reduce((s, k) => s + k.h, 0), gap = 6, avail = H - 22 - gap * STRIPS.length;
+  let y = 22; TR.lay = [];
+  // corner bands
+  S.sess.corners.forEach((cn, k) => {
+    const a = Math.max(cn.s, i0), b = Math.min(cn.e, i1); if (b <= a) return;
+    c.fillStyle = k === S.corner ? 'rgba(255,255,255,.09)' : k % 2 ? 'rgba(255,255,255,.025)' : 'rgba(255,255,255,0)';
+    c.fillRect(X(a), 0, X(b) - X(a), H);
+    if (cn.a >= i0 && cn.a <= i1) { c.fillStyle = k === S.corner ? COL.ink : COL.mute; c.font = '700 13px ' + css('--font'); c.fillText('C' + cn.n, X(cn.a) - 8, 15); }
+  });
+  const dl = hasData(B) ? deltaArr(A, B) : null;
+  for (const sp of STRIPS) {
+    const h = avail * sp.h / tot; TR.lay.push({y, h, key: sp.key});
+    c.fillStyle = COL.mute; c.font = '600 12px ' + css('--font'); c.fillText(sp.label, 6, y + 12);
+    c.strokeStyle = COL.line; c.lineWidth = 1; c.beginPath(); c.moveTo(x0, y + h + 2); c.lineTo(W - 8, y + h + 2); c.stroke();
+    let get, lo, hi, series = [];
+    if (sp.key === 'delta') {
+      if (!dl) { y += h + gap; continue; }
+      lo = Infinity; hi = -Infinity; for (let i = i0; i <= i1; i++) { lo = Math.min(lo, dl[i]); hi = Math.max(hi, dl[i]); }
+      const m = Math.max(0.05, Math.abs(lo), Math.abs(hi)); lo = -m; hi = m;
+      const Y = v => y + h / 2 - v / m * h / 2;
+      c.strokeStyle = COL.line; c.beginPath(); c.moveTo(x0, Y(0)); c.lineTo(W - 8, Y(0)); c.stroke();
+      for (let i = i0; i < i1; i++) { c.strokeStyle = dl[i + 1] > dl[i] ? COL.loss : COL.gain; c.lineWidth = 2; c.beginPath(); c.moveTo(X(i), Y(dl[i])); c.lineTo(X(i + 1), Y(dl[i + 1])); c.stroke(); }
+      c.fillStyle = COL.mute; c.textAlign = 'right'; c.fillText('+' + m.toFixed(2), x0 - 6, y + 28); c.fillText('\u2212' + m.toFixed(2), x0 - 6, y + h - 2); c.textAlign = 'left';
+      y += h + gap; continue;
+    }
+    const color = sp.key === 'thr' ? COL.thr : sp.key === 'brk' ? COL.brk : COL.you;
+    if (sp.key === 'v') { lo = Infinity; hi = 0; for (const L of [A, B]) if (hasData(L)) for (let i = i0; i <= i1; i++) { lo = Math.min(lo, L.ch.v[i]); hi = Math.max(hi, L.ch.v[i]); } lo = Math.max(0, lo - 5); hi += 5; }
+    else if (sp.key === 'gear') { lo = 0; hi = 1; for (const L of [A, B]) if (hasData(L)) for (let i = i0; i <= i1; i++) hi = Math.max(hi, L.ch.gear[i] + 0.5); }
+    else if (sp.key === 'steer') { hi = 5; for (const L of [A, B]) if (hasData(L) && L.ch.steer) for (let i = i0; i <= i1; i++) hi = Math.max(hi, Math.abs(L.ch.steer[i])); lo = -hi; }
+    else { lo = 0; hi = 1; }
+    const Y = v => y + h - (v - lo) / (hi - lo) * h;
+    for (const [L, col, wd, dash] of [[B, COL.ref, 1.5, [5, 4]], [A, color, 2, []]]) {
+      if (!hasData(L) || !L.ch[sp.key]) continue;
+      const arr = L.ch[sp.key];
+      c.strokeStyle = col; c.lineWidth = wd; c.setLineDash(dash); c.beginPath();
+      const stepPx = Math.max(1, Math.floor((i1 - i0) / (xw * 1.5)));
+      for (let i = i0; i <= i1; i += stepPx) i === i0 ? c.moveTo(X(i), Y(arr[i])) : c.lineTo(X(i), Y(arr[i]));
+      c.stroke(); c.setLineDash([]);
+    }
+    if (sp.key === 'v') { c.fillStyle = COL.mute; c.textAlign = 'right'; c.fillText(Math.round(hi), x0 - 6, y + 28); c.fillText(Math.round(lo), x0 - 6, y + h - 2); c.textAlign = 'left'; }
+    y += h + gap;
+  }
+  // distance ticks
+  c.fillStyle = COL.mute; c.font = '12px ' + css('--font');
+  const st = step(), span = (i1 - i0) * st, tick = span > 2500 ? 500 : span > 1000 ? 200 : span > 400 ? 100 : 50;
+  for (let m = Math.ceil(i0 * st / tick) * tick; m <= i1 * st; m += tick) { const x = X(m / st); c.fillText(m >= 1000 ? (m / 1000).toFixed(1) + 'km' : m + 'm', x - 12, H - 2); }
+}
+function drawTraceOverlay() {
+  const cv = $('trov'), c = sizeCanvas(cv), W = cv.clientWidth, H = cv.clientHeight;
+  c.clearRect(0, 0, W, H);
+  if (S.cursor === null) return;
+  const [i0, i1] = zoomRange(); if (S.cursor < i0 || S.cursor > i1) return;
+  const x = TR.x0 + (S.cursor - i0) / (i1 - i0) * (W - TR.x0 - 8);
+  c.strokeStyle = 'rgba(255,255,255,.7)'; c.lineWidth = 1; c.beginPath(); c.moveTo(x, 18); c.lineTo(x, H - 14); c.stroke();
+}
+function readout() {
+  const i = S.cursor, A = S.byN[S.sel], B = S.byN[S.ref];
+  if (i === null || !hasData(A)) { $('readout').textContent = 'Hover the traces or the map to read values. Scroll to zoom, drag to pan.'; return; }
+  const v = (L, k, f) => hasData(L) && L.ch[k] ? f(L.ch[k][i]) : '--';
+  const d = hasData(B) ? A.ch.t[i] - B.ch.t[i] - (A.ch.t[0] - B.ch.t[0]) : null;
+  $('readout').innerHTML = '<b>' + Math.round(i * step()) + ' m</b> \u00b7 speed <b>' + v(A, 'v', Math.round) + '</b> / <span style="color:var(--ref)">' + v(B, 'v', Math.round) + '</span> km/h \u00b7 throttle <b>' + v(A, 'thr', x => Math.round(x * 100)) + '%</b> \u00b7 brake <b>' + v(A, 'brk', x => Math.round(x * 100)) + '%</b> \u00b7 gear <b>' + v(A, 'gear', x => x) + '</b>' + (d === null ? '' : ' \u00b7 \u0394 <b style="color:' + (d > 0 ? COL.loss : COL.gain) + '">' + fmtD(d) + '</b>');
+}
+function idxFromTrace(ev) {
+  const cv = $('tr'), r = cv.getBoundingClientRect(), [i0, i1] = zoomRange();
+  return clamp(Math.round(i0 + (ev.clientX - r.left - TR.x0) / (r.width - TR.x0 - 8) * (i1 - i0)), 0, S.sess.n - 1);
+}
+function setCursor(i) { S.cursor = i; drawMapOverlay(); drawTraceOverlay(); readout(); }
+
+/* ---------- coach panel ---------- */
+function coachLap() {
+  const A = S.byN[S.sel], B = S.byN[S.ref];
+  const losses = S.sess.corners.map((cn, k) => ({k, n: cn.n, d: segLoss(k)}));
+  const max = Math.max(0.1, ...losses.map(l => Math.abs(l.d)));
+  const total = hasData(B) ? A.time - B.time : 0;
+  const tipsHtml = (A.tips || []).slice(0, 4).map(t => '<div class="tip bad"><b>C' + t.corner + ' \u00b7 ' + esc(fmtS(t.loss)) + '</b><p>' + esc(t.what) + '</p><div class="fix">' + esc(t.fix) + '</div></div>').join('');
+  const notes = (A.debrief || []).filter(l => /lockup|Wheelspin|Coasting|invalid|Best ever|Matched/i.test(l)).map(l => '<p class="mute">' + esc(l) + '</p>').join('');
+  $('coach').innerHTML = '<h2>' + esc(lapLabel(A)) + ' \u00b7 ' + esc(fmtT(A.time)) + '</h2>' +
+    '<p class="mute">' + (A.n === S.ref ? 'This is the lap you are comparing against. Pick another lap to compare.' : esc(fmtS(total)) + ' vs ' + esc(lapLabel(B)) + ' ' + esc(fmtT(B.time)) + (A.valid ? '' : ' \u00b7 invalid lap')) + '</p>' +
+    '<h3>Time per corner vs ' + esc(lapLabel(B)) + ' (click one)</h3>' +
+    losses.map(l => { const w = Math.abs(l.d) / max * 50; return '<button class="lossrow" data-k="' + l.k + '"><b>C' + l.n + '</b><span class="trk"><i style="left:' + (l.d > 0 ? 50 : 50 - w) + '%;width:' + w + '%;background:' + (l.d > 0 ? COL.loss : COL.gain) + '"></i></span><span class="v" style="color:' + (l.d > 0.05 ? COL.loss : l.d < -0.05 ? COL.gain : COL.mute) + '">' + esc(fmtS(l.d)) + '</span></button>'; }).join('') +
+    (tipsHtml ? '<h3>Coach\u2019s calls from this lap (vs your best through each corner)</h3>' + tipsHtml : '') + notes +
+    '<p class="src">Tip: press <b>Talk me through</b> to hear this lap explained corner by corner, or <b>Replay</b> to watch it against the ghost of ' + esc(lapLabel(B)) + '.</p>';
+}
+function coachCorner(k) {
+  const cn = S.sess.corners[k], f = S.info[k], A = S.byN[S.sel], B = S.byN[S.ref];
+  const {m, r, R} = rows(k), d = segLoss(k);
+  const pyTip = (A.tips || []).find(t => t.corner === cn.n && Math.abs(t.apex - cn.a) < 40);
+  const tech = technique(k, m, r && S.ref !== S.sel ? r : null);
+  const bar = (a, b, unit) => {
+    if (a === null || a === undefined) return '<span class="mute">--</span>';
+    const mx = Math.max(Math.abs(a), Math.abs(b || 0), 1e-6);
+    return '<span class="bars"><i style="width:' + (Math.abs(a) / mx * 100) + '%;background:' + COL.you + '"></i>' + (b === null || b === undefined ? '' : '<i style="width:' + (Math.abs(b) / mx * 100) + '%;background:' + COL.ref + '"></i>') + '</span>';
+  };
+  const cmp = R.map(([name, a, b, hint, unit]) => '<span>' + esc(name) + '</span>' + bar(a, b) + '<span class="y">' + (a === null ? '--' : esc(a + (unit === '%' ? '%' : ''))) + '</span><span class="r">' + (b === null || b === undefined ? '--' : esc(b + (unit === '%' ? '%' : ''))) + '</span>').join('');
+  const where = r && r.brakeStart !== null ? '<p><b>Where to brake:</b> your best braked <b>' + Math.round((cn.a - r.brakeStart) * step()) + ' m</b> before the apex' + (m.brakeStart !== null ? ', this lap <b>' + Math.round((cn.a - m.brakeStart) * step()) + ' m</b>' : '') + '.' + (r.trail !== null && r.trail > 0 ? ' It kept the brake on <b>' + Math.round(r.trail) + ' m</b> past turn-in (trail braking).' : '') + '</p>' :
+    (m.brakeStart === null ? '<p><b>Braking:</b> no brake used here' + (m.liftStart !== null ? ', just a lift' : '') + '.</p>' : '');
+  $('coach').innerHTML = '<h2>C' + cn.n + ' \u00b7 ' + esc(cornerName(k)) + '</h2>' +
+    '<p class="mute">' + esc(TYPE[f.type]) + ' \u00b7 apex ' + Math.round(cn.a * step()) + ' m into the lap</p>' +
+    '<p style="font-size:20px"><b style="color:' + (d > 0.05 ? COL.loss : d < -0.05 ? COL.gain : COL.ink) + '">' + esc(fmtS(d)) + '</b> <span class="mute">vs ' + esc(lapLabel(B)) + '</span></p>' +
+    (pyTip ? '<div class="tip bad"><b>What went wrong</b><p>' + esc(pyTip.what) + '</p><div class="fix">' + esc(pyTip.fix) + '</div></div>' : (d <= 0.05 && S.ref !== S.sel ? '<div class="tip good"><b>' + (d < -0.05 ? 'Faster here' : 'Matched') + '</b><p>' + (d < -0.05 ? 'You beat ' + esc(lapLabel(B)) + ' through this corner. Look at the traces to see what you did differently, then repeat it.' : 'Same time as ' + esc(lapLabel(B)) + ' here.') + '</p></div>' : '')) +
+    where +
+    '<h3>This lap vs ' + esc(lapLabel(B)) + '</h3><div class="cmp"><span class="hd"></span><span class="hd"></span><span class="hd y">You</span><span class="hd r">Ref</span>' + cmp + '</div>' +
+    '<h3>Technique</h3>' + tech.map(t => '<div class="tip ' + t.cls + '"><b>' + esc(t.head) + '</b><p>' + esc(t.body) + '</p>' + (t.src ? '<div class="src">Learn more: ' + t.src.map(s => '<a href="' + SRC[s][1] + '" target="_blank" rel="noopener">' + esc(SRC[s][0]) + '</a>').join(' \u00b7 ') + '</div>' : '') + '</div>').join('') +
+    '<div class="nav"><button data-go="-1">Previous corner</button><button data-go="1">Next corner</button><button data-go="0">Whole lap</button></div>';
+}
+function coachSession() {
+  const ls = S.laps.filter(L => L.n !== 0 && hasData(L)), best = Math.min(...ls.map(L => L.time)), worst = Math.max(...ls.map(L => L.time));
+  $('coach').innerHTML = '<h2>Session</h2><p class="mute">' + esc(S.sess.meta.car) + ' at ' + esc(S.sess.meta.track) + ' \u00b7 ' + esc(S.sess.meta.started) + '</p>' +
+    '<h3>Lap times (longer bar = faster)</h3>' + ls.map(L => '<div class="lt"><b>L' + L.n + '</b><span class="trk"><i style="width:' + (worst > best ? 20 + 80 * (worst - L.time) / (worst - best) : 100) + '%;' + (L.valid ? '' : 'background:#6b3b3b') + '"></i></span><span>' + esc(fmtT(L.time)) + '</span></div>').join('') +
+    '<h3>What the coach noticed</h3><div id="sess-list">' + (S.sess.summary || []).map(l => '<p>' + esc(l) + '</p>').join('') + '</div>' +
+    '<div class="nav"><button data-go="0">Back to the lap</button></div>';
+}
+function renderCoach() {
+  if (S.view === 'session') return coachSession();
+  if (S.corner === null) coachLap(); else coachCorner(S.corner);
+}
+
+/* ---------- selection ---------- */
+function selectCorner(k, zoom) {
+  S.view = 'lap';
+  S.corner = k;
+  if (k !== null && zoom !== false) { const c = S.sess.corners[k]; S.zoom = [Math.max(0, c.app - Math.round(60 / step())), Math.min(S.sess.n - 1, c.e)]; }
+  if (k === null) S.zoom = null;
+  layoutMap(); drawMap(); drawMapOverlay(); drawTraces(); drawTraceOverlay(); renderCoach();
+}
+function setLaps(sel, ref) {
+  S.sel = sel; S.ref = ref;
+  if (S.ref === S.sel) { const other = S.laps.filter(L => hasData(L) && L.n !== S.sel).sort((a, b) => a.time - b.time)[0]; if (other) S.ref = other.n; }
+  const G = [S.byN[S.ref], S.byN[S.sel]].concat(S.laps).find(geoOk);
+  S.geo = G || null;
+  buildInfo(); layoutMap(); renderPickers(); drawMap(); drawTraces(); drawMapOverlay(); drawTraceOverlay(); renderCoach();
+}
+
+/* ---------- replay ---------- */
+function idxAtTime(L, tau) { const t = L.ch.t; let lo = 0, hi = t.length - 1; if (tau <= t[0]) return 0; if (tau >= t[hi]) return hi; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (t[m] <= tau) lo = m; else hi = m; } return lo + (tau - t[lo]) / (t[hi] - t[lo] || 1); }
+function hud(i) {
+  const A = S.byN[S.sel], B = S.byN[S.ref], k = Math.round(i);
+  const gap = S.play && S.play.ghost !== null ? (S.play.ghost - i) * step() : 0;
+  $('hud').style.display = 'block';
+  $('hud').innerHTML = '<div class="big">' + Math.round(A.ch.v[k]) + ' <small>km/h</small></div><div>Gear <b>' + A.ch.gear[k] + '</b> \u00b7 ' + esc(fmtT(A.ch.t[k] - A.ch.t[0])) + '</div>' +
+    '<div class="pedal"><i style="width:' + (A.ch.thr[k] * 100) + '%;background:' + COL.thr + '"></i></div><div class="pedal"><i style="width:' + (A.ch.brk[k] * 100) + '%;background:' + COL.brk + '"></i></div>' +
+    (hasData(B) ? '<div style="margin-top:6px">Ghost (' + esc(lapLabel(B)) + ') <b style="color:' + (gap > 0 ? COL.loss : COL.gain) + '">' + Math.abs(gap).toFixed(0) + ' m ' + (gap > 0 ? 'ahead' : 'behind') + '</b></div>' : '');
+}
+function startReplay() {
+  stopTalk();
+  const A = S.byN[S.sel], B = S.byN[S.ref];
+  const t0 = A.ch.t[0];
+  const startI = S.cursor !== null && S.cursor < S.sess.n - 5 ? S.cursor : 0;
+  S.play = {tau: A.ch.t[startI] - t0, last: performance.now(), ghost: null};
+  $('play').textContent = 'Pause'; $('play').classList.add('on');
+  layoutMap(); drawMap();
+  const tick = now => {
+    if (!S.play) return;
+    const rate = +$('rate').value;
+    S.play.tau += (now - S.play.last) / 1000 * rate; S.play.last = now;
+    const i = idxAtTime(A, t0 + S.play.tau);
+    S.play.ghost = hasData(B) ? idxAtTime(B, B.ch.t[0] + S.play.tau) : null;
+    setCursor(i); hud(i);
+    if (i >= S.sess.n - 1) return stopReplay();
+    S.play.raf = requestAnimationFrame(tick);
+  };
+  S.play.raf = requestAnimationFrame(tick);
+}
+function stopReplay() {
+  if (S.play && S.play.raf) cancelAnimationFrame(S.play.raf);
+  const was = !!S.play;
+  S.play = null; $('play').textContent = 'Replay'; $('play').classList.remove('on'); $('hud').style.display = 'none';
+  if (was && S.sess) { layoutMap(); drawMap(); }
+  drawMapOverlay();
+}
+
+/* ---------- talk me through ---------- */
+const speechify = s => s.replace(/\bC(\d+)\b/g, 'turn $1').replace(/(\d+) ?km\/h/g, '$1 kilometres an hour').replace(/(\d+) m\b/g, '$1 metres').replace(/~/g, 'about ').replace(/%/g, ' percent').replace(/\+/g, 'plus ').replace(/\u2212/g, 'minus ').replace(/->/g, '').replace(/\s+/g, ' ').trim();
+function script() {
+  const A = S.byN[S.sel], B = S.byN[S.ref], steps = [];
+  const total = A.time - B.time;
+  const ordered = S.sess.corners.map((c, k) => ({k, d: segLoss(k)}));
+  const worst = ordered.filter(o => o.d >= 0.05).sort((a, b) => b.d - a.d);
+  const allC = $('talkscope').value === 'all';
+  steps.push({k: null, text: lapLabel(A) + ', ' + sayT(A.time) + '. ' + (Math.abs(total) < 0.05 ? 'Level with ' + lapLabel(B) + '.' : lossWords(total) + (total > 0 ? ' slower' : ' faster') + ' than ' + lapLabel(B) + '.') + (worst.length ? ' Most of the time went in turn ' + worst.slice(0, 2).map(o => S.sess.corners[o.k].n).join(' and turn ') + '. Let\u2019s go round.' : ' Let\u2019s go round.')});
+  ordered.forEach(({k, d}) => {
+    if (!allC && d < 0.05) return;
+    const cn = S.sess.corners[k], f = S.info[k];
+    const {m, r} = rows(k);
+    const tip = (A.tips || []).find(t => t.corner === cn.n && Math.abs(t.apex - cn.a) < 40);
+    let txt = 'Turn ' + cn.n + ', ' + (f.hair ? 'the hairpin' : 'a ' + cornerName(k)) + (f.type === 'exit' ? ' onto the straight' : f.type === 'entry' ? ' at the end of the straight' : '') + '. ';
+    txt += d >= 0.05 ? 'You lost ' + lossWords(d) + ' here. ' : d <= -0.05 ? 'You gained ' + lossWords(d) + ' here. Nice. ' : 'Same as ' + lapLabel(B) + '. ';
+    if (tip) txt += speechify(tip.what) + ' ' + speechify(tip.fix) + ' ';
+    else if (d >= 0.05) { const t = technique(k, m, r).filter(x => x.cls === 'bad' || x.cls === 'warn')[0]; if (t) txt += t.say + ' '; }
+    if (d >= 0.05 && r && r.brakeStart !== null && !(tip && /brak/i.test(tip.kind))) txt += 'Your best lap braked about ' + (5 * Math.round((cn.a - r.brakeStart) * step() / 5)) + ' metres before the apex.';
+    steps.push({k, text: txt.trim()});
+  });
+  steps.push({k: null, text: worst.length ? 'That\u2019s the lap. Fix turn ' + S.sess.corners[worst[0].k].n + ' first: it\u2019s worth ' + lossWords(worst[0].d) + ' on its own.' : 'That\u2019s the lap. Nothing big to fix against ' + lapLabel(B) + ', so keep building consistency.'});
+  return steps;
+}
+function pickVoice() { try { const v = speechSynthesis.getVoices(); return v.find(x => /en-GB/i.test(x.lang)) || v.find(x => /^en/i.test(x.lang)) || null; } catch (e) { return null; } }
+function startTalk() {
+  stopReplay();
+  const steps = script();
+  S.talk = {steps, i: -1, timer: null};
+  $('talk').textContent = 'Stop talking'; $('talk').classList.remove('red'); $('talk').classList.add('on');
+  nextTalk();
+}
+function nextTalk() {
+  const T = S.talk; if (!T) return;
+  T.i++;
+  if (T.i >= T.steps.length) return stopTalk(true);
+  const st = T.steps[T.i];
+  if (st.k !== null) { selectCorner(st.k); setCursor(S.sess.corners[st.k].a); } else if (T.i === 0) { selectCorner(null); }
+  $('caption').style.display = 'block'; $('caption').textContent = st.text;
+  const at = T.i, t0 = performance.now(), readMs = st.text.length * 55;
+  // advance when the speech ends, but never faster than the caption can be read
+  const done = () => { if (S.talk === T && T.i === at) { clearTimeout(T.timer); T.timer = setTimeout(nextTalk, Math.max(500, readMs - (performance.now() - t0))); } };
+  // never stall: if the speech engine is missing or never reports the end,
+  // move on after roughly the time it takes to read the caption
+  T.timer = setTimeout(done, 1500 + Math.max(3000, st.text.length * 85));
+  try {
+    if (window.speechSynthesis && window.SpeechSynthesisUtterance) {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(st.text); const v = pickVoice(); if (v) u.voice = v; u.rate = 1.02;
+      u.onend = done; u.onerror = done; speechSynthesis.speak(u);
+    }
+  } catch (e) { /* captions only */ }
+}
+function stopTalk(finished) {
+  if (!S.talk) return;
+  clearTimeout(S.talk.timer); S.talk = null;
+  try { speechSynthesis.cancel(); } catch (e) {}
+  $('talk').textContent = 'Talk me through'; $('talk').classList.add('red'); $('talk').classList.remove('on');
+  if (!finished) $('caption').style.display = 'none'; else setTimeout(() => { if (!S.talk) $('caption').style.display = 'none'; }, 6000);
+}
+
+/* ---------- loading a session ---------- */
+async function openSession(sid, keepSel) {
+  S.sid = sid;
+  await loadScript(BASE + sid + '/session.js');
+  const sess = DB.session[sid];
+  const want = sess.laps.filter(l => l.data).map(l => [l.n, l.file]);
+  if (sess.pb && sess.pb.file === 'pb.js') want.push([0, 'pb.js']);
+  const have = DB.laps[sid] || {};
+  // lap files never change once written, so only fetch the ones we don't have
+  await Promise.all(want.filter(([n]) => !have[n] || (n === 0 && have[0].time !== sess.pb.time))
+    .map(([n, f]) => loadScript(BASE + sid + '/' + f).catch(() => null)));
+  const laps = DB.laps[sid] || {};
+  S.sess = sess;
+  S.flip = store('flip:' + sess.meta.track) === '1';
+  $('flip').classList.toggle('on', S.flip);
+  S.laps = sess.laps.map(l => laps[l.n] ? Object.assign(laps[l.n], {file: l.file}) : {n: l.n, time: l.time, valid: l.valid, status: l.status});
+  if (laps[0]) S.laps.unshift(laps[0]);
+  S.byN = {}; S.laps.forEach(L => S.byN[L.n] = L);
+  const data = S.laps.filter(hasData);
+  if (!data.length) { showEmpty('This session has no complete laps yet.'); return; }
+  $('empty').style.display = 'none'; $('app').style.display = ''; $('tele').style.display = '';
+  const latest = data.filter(L => L.n !== 0).slice(-1)[0] || data[0];
+  const best = data.slice().sort((a, b) => a.time - b.time).filter(L => L.valid)[0] || data[0];
+  const sel = keepSel && S.byN[S.sel] && hasData(S.byN[S.sel]) ? S.sel : latest.n;
+  const ref = keepSel && S.byN[S.ref] && hasData(S.byN[S.ref]) ? S.ref : best.n;
+  if (!keepSel) { S.corner = null; S.zoom = null; }
+  setLaps(sel, ref);
+}
+function showEmpty(why) { $('empty').style.display = 'block'; $('app').style.display = 'none'; $('tele').style.display = 'none'; $('emptywhy').textContent = why || ''; }
+async function boot(keep) {
+  try { await loadScript(BASE + 'sessions.js'); } catch (e) { DB.sessions = null; }
+  const list = DB.sessions || [];
+  if (!list.length) return showEmpty('No sessions found in the data folder yet.');
+  $('sesspick').innerHTML = list.map(m => '<option value="' + esc(m.id) + '">' + esc(m.track + ' \u00b7 ' + m.car + ' \u00b7 ' + m.started + ' (' + m.laps + ' laps)') + '</option>').join('');
+  const sid = keep && S.sid && list.some(m => m.id === S.sid) ? S.sid : list[0].id;
+  $('sesspick').value = sid;
+  const prevLatest = S.laps.filter(hasData).slice(-1)[0];
+  await openSession(sid, keep);
+  if (keep && S.live) { const latest = S.laps.filter(hasData).slice(-1)[0]; if (latest && (!prevLatest || latest.n !== prevLatest.n)) setLaps(latest.n, S.ref); }
+}
+
+/* ---------- events ---------- */
+$('sesspick').onchange = e => openSession(e.target.value, false);
+$('selpick').onchange = e => { stopReplay(); stopTalk(); setLaps(+e.target.value, S.ref); };
+$('refpick').onchange = e => { stopReplay(); stopTalk(); setLaps(S.sel, +e.target.value); };
+$('laps').onclick = e => { const b = e.target.closest('button[data-n]'); if (b) { stopReplay(); stopTalk(); setLaps(+b.dataset.n, S.ref); } };
+document.querySelector('.seg').onclick = e => { const b = e.target.closest('button[data-mode]'); if (!b) return; S.mode = b.dataset.mode; document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b)); drawMap(); };
+$('marks').onclick = e => { const b = e.target.closest('.cm'); if (b) { stopTalk(); selectCorner(+b.dataset.k); } };
+$('coach').onclick = e => {
+  const r = e.target.closest('.lossrow'); if (r) return selectCorner(+r.dataset.k);
+  const g = e.target.closest('[data-go]'); if (!g) return;
+  const go = +g.dataset.go, N = S.sess.corners.length;
+  if (go === 0) { S.view = 'lap'; return selectCorner(null); }
+  selectCorner(S.corner === null ? 0 : (S.corner + go + N) % N);
+};
+$('zoomall').onclick = () => { S.zoom = null; drawTraces(); drawTraceOverlay(); };
+$('flip').onclick = () => { S.flip = !S.flip; store('flip:' + S.sess.meta.track, S.flip ? '1' : '0'); $('flip').classList.toggle('on', S.flip); buildInfo(); layoutMap(); drawMap(); drawMapOverlay(); renderCoach(); };
+$('mapwhole').onclick = () => { S.mapWhole = !S.mapWhole; layoutMap(); drawMap(); drawMapOverlay(); };
+$('play').onclick = () => S.play ? stopReplay() : startReplay();
+$('talk').onclick = () => S.talk ? stopTalk() : startTalk();
+$('refresh').onclick = () => boot(true);
+$('sessbtn').onclick = () => { S.view = S.view === 'session' ? 'lap' : 'session'; renderCoach(); };
+$('live').onclick = () => { S.live = !S.live; $('live').classList.toggle('on', S.live); $('live').setAttribute('aria-pressed', S.live); };
+setInterval(() => { if (S.live && !S.play && !S.talk) boot(true).catch(() => null); }, 8000);
+const tr = $('trov');
+let drag = null;
+tr.addEventListener('pointermove', e => { if (!S.sess) return; if (drag) { const [i0, i1] = zoomRange(), r = tr.getBoundingClientRect(), di = Math.round((drag.x - e.clientX) / (r.width - TR.x0) * (i1 - i0)); if (di) { let a = clamp(drag.z[0] + di, 0, S.sess.n - 1 - (i1 - i0)); S.zoom = [a, a + (drag.z[1] - drag.z[0])]; drawTraces(); } } if (!S.play) setCursor(idxFromTrace(e)); });
+tr.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') drag = {x: e.clientX, z: zoomRange().slice()}; });
+addEventListener('pointerup', () => { drag = null; });
+tr.addEventListener('pointerleave', () => { if (!S.play && !S.talk) setCursor(null); });
+tr.addEventListener('click', e => { if (drag && Math.abs(drag.x - e.clientX) > 3) return; const i = idxFromTrace(e); const k = S.sess.corners.findIndex(c => i >= c.s && i <= c.e); if (k >= 0 && k !== S.corner) selectCorner(k, false); });
+tr.addEventListener('wheel', e => { if (!S.sess) return; e.preventDefault(); const [i0, i1] = zoomRange(), c = idxFromTrace(e), f = e.deltaY > 0 ? 1.25 : 0.8, N = S.sess.n - 1; let a = Math.round(c - (c - i0) * f), b = Math.round(c + (i1 - c) * f); if (b - a < 40) return; a = Math.max(0, a); b = Math.min(N, b); S.zoom = a === 0 && b === N ? null : [a, b]; drawTraces(); drawTraceOverlay(); }, {passive: false});
+tr.addEventListener('dblclick', () => { S.zoom = null; drawTraces(); drawTraceOverlay(); });
+$('mapov').addEventListener('pointermove', e => {
+  if (!MAP.pts || S.play) return; const r = $('mapov').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = -1, bd = 900; for (let i = 0; i < MAP.pts.length; i += 2) { const d = (MAP.pts[i][0] - x) ** 2 + (MAP.pts[i][1] - y) ** 2; if (d < bd) { bd = d; best = i; } }
+  if (best >= 0) setCursor(best);
+});
+$('mapov').addEventListener('click', e => { if (S.cursor === null) return; const k = S.sess.corners.findIndex(c => S.cursor >= c.app && S.cursor <= c.e); if (k >= 0) { stopTalk(); selectCorner(k); } });
+addEventListener('keydown', e => {
+  if (!S.sess || /SELECT|INPUT/.test(document.activeElement.tagName)) return;
+  const N = S.sess.corners.length;
+  if (e.key === 'ArrowRight') selectCorner(S.corner === null ? 0 : (S.corner + 1) % N);
+  else if (e.key === 'ArrowLeft') selectCorner(S.corner === null ? N - 1 : (S.corner - 1 + N) % N);
+  else if (e.key === 'Escape') { stopTalk(); selectCorner(null); }
+  else if (e.key === ' ' && document.activeElement === document.body) { e.preventDefault(); S.play ? stopReplay() : startReplay(); }
+});
+const ro = new ResizeObserver(() => { if (!S.sess || !hasData(S.byN[S.sel])) return; layoutMap(); drawMap(); drawMapOverlay(); drawTraces(); drawTraceOverlay(); });
+ro.observe($('mapwrap')); ro.observe($('trwrap'));
+boot(false).catch(err => showEmpty('Could not read the lap data: ' + err.message));
+}
+</script>
+</body>
+</html>

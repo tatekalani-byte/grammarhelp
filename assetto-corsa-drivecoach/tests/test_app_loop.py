@@ -88,6 +88,8 @@ def run_laps(mod, clock, drivers, offset=0.01, out_lap=True):
             if s["spin"]:
                 w[2] = w[3] = 1.5 * v / RADIUS
             st.update(dict(
+                WorldPosition=(s["wx"], 0.0, s["wz"]), AccG=(s["latg"], 1.0, 0.0),
+                Steer=s["steer"],
                 LapCount=lap_count,
                 NormalizedSplinePosition=s["pos"],
                 LapTime=stale_ms if (k == 0 and stale_ms is not None) else s["t_ms"],
@@ -112,6 +114,23 @@ def run_laps(mod, clock, drivers, offset=0.01, out_lap=True):
         mod.acUpdate(1.0 / HZ)
 
 
+class FakeProc(object):
+    def __init__(self, args, **kw):
+        self.args = args
+        self.kw = kw
+        self.lines = []
+        self.stdin = self
+
+    def write(self, data):
+        self.lines.append(data.decode("ascii").rstrip("\r\n"))
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
 class AppLoopTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -125,11 +144,21 @@ class AppLoopTest(unittest.TestCase):
         self.rec.close()
         shutil.rmtree(self.tmp)
 
+    def voice(self, mod):
+        procs = []
+
+        def popen(args, **kw):
+            procs.append(FakeProc(args, **kw))
+            return procs[-1]
+        mod.Voice.popen = staticmethod(popen)
+        return procs
+
     def label_lines(self, mod):
         return [ac.TEXT[lb] for lb in mod.S.lines if ac.TEXT[lb]]
 
     def test_full_session(self):
         mod, clock = load_app(self.app_dir)
+        procs = self.voice(mod)
         self.assertEqual(mod.acMain("1.16"), "DriveCoach")
         self.assertIn("No reference yet", " ".join(self.label_lines(mod)))
 
@@ -188,17 +217,56 @@ class AppLoopTest(unittest.TestCase):
         ac.LISTENERS[mod.S.buttons["compact"]](0, 0)
         self.assertEqual(ac.SIZES[mod.S.window], (mod.WIDTH, mod.FULL_H))
 
+        # voice: one hidden process, corner calls on the lap after the mistakes
+        self.assertEqual(len(procs), 1)
+        self.assertIn("-EncodedCommand", procs[0].args)
+        said = procs[0].lines
+        self.assertIn("1 oh 5.7. Reference lap set.", said)
+        self.assertTrue(any(l.startswith("Turn 3.") for l in said), said)
+        self.assertTrue(any("tenths down" in l or "seconds down" in l for l in said), said)
+        # each corner is called at most once per lap: lap 4 is the only lap
+        # driven with lap 3's tips, so each corner call appears once
+        calls = [l for l in said if l.startswith("Turn ")]
+        self.assertEqual(len(calls), len(set(calls)), said)
+
+        # viewer data: one session with every lap
+        vdir = os.path.join(self.app_dir, "viewer", "data")
+        sessions = [d for d in os.listdir(vdir) if os.path.isdir(os.path.join(vdir, d))]
+        self.assertEqual(len(sessions), 1)
+        files = sorted(os.listdir(os.path.join(vdir, sessions[0])))
+        self.assertEqual(files, ["lap_001.js", "lap_002.js", "lap_003.js", "lap_004.js",
+                                 "meta.json", "session.js"])
+        with open(os.path.join(vdir, sessions[0], "lap_003.js")) as f:
+            body = f.read()
+        self.assertIn('"x":[', body)
+        self.assertTrue(os.path.isfile(os.path.join(vdir, "sessions.js")))
+
+        # Analyse button: no browser here, so it explains where the file is
+        ac.LISTENERS[mod.S.buttons["analyse"]](0, 0)
+        self.assertEqual([m for m in ac.LOG if "error" in m], [])
+
+        # voice toggle is remembered
+        ac.LISTENERS[mod.S.buttons["voice"]](0, 0)
+        self.assertEqual(ac.TEXT[mod.S.buttons["voice"]], "Voice off")
+
         mod.acShutdown()
+        self.assertTrue(procs[0].closed)
         with open(os.path.join(self.app_dir, "reports", reports[0])) as f:
             self.assertIn("Your biggest habits", f.read())
 
         # next time the game starts, the PB is loaded and used straight away
         ac.reset()
         mod2, clock2 = load_app(self.app_dir)
+        procs2 = self.voice(mod2)
         mod2.acMain("1.16")
+        self.assertEqual(ac.TEXT[mod2.S.buttons["voice"]], "Voice off")
         self.assertIn("Loaded your PB", " ".join(self.label_lines(mod2)))
         run_laps(mod2, clock2, [base, mistakes])
         self.assertIn(3, mod2.S.coach.last_tips)
+        self.assertEqual(procs2, [])  # voice stayed off
+        # the all-time PB loaded from disk is exported for the viewer
+        sessions = sorted(d for d in os.listdir(vdir) if os.path.isdir(os.path.join(vdir, d)))
+        self.assertIn("pb.js", os.listdir(os.path.join(vdir, sessions[-1])))
 
         # reset needs two clicks
         reset = ac.LISTENERS[mod2.S.buttons["reset"]]

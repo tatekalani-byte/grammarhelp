@@ -21,6 +21,11 @@ CORNERS = [
     (2750.0, 80.0, 25.0),
 ]
 
+# direction (+1 right, -1 left) and rough heading change of each corner;
+# right-hand angles get scaled so the lap closes into a loop
+SHAPE = [(1, 110.0), (-1, 60.0), (1, 140.0), (1, 30.0), (-1, 40.0), (1, 110.0)]
+SPIRAL_M = 25.0
+
 V_MAX = 250.0
 BRAKE_DECEL = 12.0    # m/s^2 at 100% pedal (pedal = decel / 13)
 COAST_DECEL = 0.6
@@ -32,8 +37,58 @@ def accel(v_kmh):
 
 def default_driver():
     return [dict(v_apex=c[1], decel=BRAKE_DECEL, coast_m=0.0, thr_delay_m=0.0,
-                 early_m=0.0, gear_add=0, lock=False, spin=False)
+                 early_m=0.0, gear_add=0, lock=False, spin=False,
+                 taper_m=30.0)
             for c in CORNERS]
+
+
+def geometry(dx=1.0):
+    """Closed track centre line: per metre (x, z, curvature)."""
+    L = TRACK_LEN
+    n = int(L / dx)
+    left = sum(a for d, a in SHAPE if d < 0)
+    right = sum(a for d, a in SHAPE if d > 0)
+    scale = (360.0 + left) / right
+    kappa = [0.0] * n
+    for (apex, _v, clen), (d, ang) in zip(CORNERS, SHAPE):
+        theta = math.radians(ang * (scale if d > 0 else 1.0)) * d
+        arc = max(2 * clen, 60.0)
+        kmax = theta / (arc + SPIRAL_M)
+        a0 = apex - arc / 2 - SPIRAL_M
+        a3 = apex + arc / 2 + SPIRAL_M
+        for i in range(int(a0), int(a3) + 1):
+            s_ = float(i)
+            if s_ < apex - arc / 2:
+                k = kmax * (s_ - a0) / SPIRAL_M
+            elif s_ > apex + arc / 2:
+                k = kmax * (a3 - s_) / SPIRAL_M
+            else:
+                k = kmax
+            kappa[i % n] += k
+    x = [0.0] * n
+    z = [0.0] * n
+    h = 0.0
+    for i in range(1, n):
+        h += kappa[i - 1] * dx
+        x[i] = x[i - 1] + math.cos(h) * dx
+        z[i] = z[i - 1] + math.sin(h) * dx
+    hend = h + kappa[n - 1] * dx
+    ex = x[n - 1] + math.cos(hend) * dx - x[0]
+    ez = z[n - 1] + math.sin(hend) * dx - z[0]
+    for i in range(n):
+        f = i / float(n)
+        x[i] -= ex * f
+        z[i] -= ez * f
+    return x, z, kappa
+
+
+_GEOM = {}
+
+
+def _geom():
+    if "g" not in _GEOM:
+        _GEOM["g"] = geometry()
+    return _GEOM["g"]
 
 
 def build_profile(driver, dx=1.0):
@@ -87,6 +142,7 @@ def build_profile(driver, dx=1.0):
         if vb < v[i]:
             v[i] = vb
 
+    gx, gz, gk = _geom()
     out = []
     for i in range(n, 2 * n):
         vi = v[i]
@@ -98,6 +154,16 @@ def build_profile(driver, dx=1.0):
         if dv < -1.0 and not coast[i]:
             brake = min(1.0, -dv / 13.0)
             gas = 0.0
+            # most drivers taper the pedal off as they turn in (trail braking)
+            if d is not None and d["taper_m"] > 0:
+                left_m = 0.0
+                j = i
+                while j < big - 1 and left_m < d["taper_m"] and not coast[j] and \
+                        (v[j + 1] - v[j]) < -1e-6:
+                    j += 1
+                    left_m += dx
+                if left_m < d["taper_m"]:
+                    brake *= 0.25 + 0.75 * left_m / d["taper_m"]
         elif coast[i] and dv < 0:
             brake, gas = 0.0, 0.0
         elif hold[i] or (vi >= vlim[i] - 0.01 and vi < V_MAX - 1):
@@ -114,7 +180,11 @@ def build_profile(driver, dx=1.0):
                 lock = True
             if d["spin"] and ck == k and hold[i] is False and gas >= 1.0 and vi < CORNERS[k][1] + 25:
                 spin = True
-        out.append((x, vi, gas, brake, gear, lock, spin))
+        m = (i - n) % len(gx)
+        kap = gk[m]
+        steer = math.degrees(math.atan(2.7 * kap)) * 13.0
+        latg = (vi / 3.6) ** 2 * kap / 9.81
+        out.append((x, vi, gas, brake, gear, lock, spin, gx[m], gz[m], steer, latg))
     return out
 
 
@@ -149,7 +219,10 @@ def lap_samples(driver, hz=60.0, line_offset=0.0, noise=0.0, seed=1):
         sp = a[1] + (b[1] - a[1]) * w + (rnd.gauss() * noise if noise else 0.0)
         samples.append(dict(pos=pos, t_ms=int(t * 1000), speed=sp,
                             gas=a[2], brake=a[3], gear=a[4],
-                            lock=a[5], spin=a[6], x=x))
+                            lock=a[5], spin=a[6], x=x,
+                            wx=a[7] + (b[7] - a[7]) * w, wz=a[8] + (b[8] - a[8]) * w,
+                            steer=a[9] + (b[9] - a[9]) * w,
+                            latg=a[10] + (b[10] - a[10]) * w))
         t += dt
     return samples, lap_time
 

@@ -19,7 +19,8 @@ def raw_from(samples, invalid=False, pit=False):
     r = E.RawLap()
     for s in samples:
         r.add(s["pos"], s["t_ms"] / 1000.0, s["speed"], s["gas"], s["brake"],
-              s["gear"], s["lock"], s["spin"])
+              s["gear"], s["lock"], s["spin"], s["wx"], s["wz"], s["steer"],
+              s["latg"])
     r.invalid = invalid
     r.in_pit = pit
     return r
@@ -87,7 +88,7 @@ class MistakeTests(unittest.TestCase):
         self.assertIn("brake ~", coach.last_tips[3].short)
 
     def test_coasting(self):
-        self.check(1, ("coasting", "brake_early"), coast_m=45.0)
+        self.check(1, ("coasting", "brake_early", "no_trail"), coast_m=45.0)
 
     def test_slow_apex(self):
         self.check(2, ("apex_slow",), v_apex=S.CORNERS[1][1] - 10.0)
@@ -139,9 +140,11 @@ class SessionTests(unittest.TestCase):
         lines, T = drive(coach, d, 3, seed=4)
         self.assertIn("NEW PB", lines[0])
         self.assertAlmostEqual(coach.pb.lap_time, T, places=3)
-        # the faster C2 is now the reference for C2
+        # laps 2 and 3 drove C2 the same way, so either is the C2 reference,
+        # and lap 2's early braking for C3 is charged to C3, not C2
         refs = coach._best_refs()
-        self.assertIs(refs[2][0], coach.pb)
+        c2 = coach.corners[1]
+        self.assertAlmostEqual(refs[2][0].seg(c2), coach.pb.seg(c2), places=2)
 
     def test_invalid_lap_never_becomes_reference(self):
         coach = with_reference()
@@ -251,6 +254,121 @@ class SessionTests(unittest.TestCase):
         drive(coach, S.default_driver(), 1)
         self.assertLess(abs(coach.track_len - S.TRACK_LEN), 30.0)
         self.assertEqual(len(coach.corners), len(S.CORNERS))
+
+
+class TrailBrakingTests(unittest.TestCase):
+    def test_trail_braking_measured_on_base_lap(self):
+        coach = with_reference()
+        for c in coach.corners:
+            m = coach.pb.metrics(c, coach.step)
+            self.assertIsNotNone(m["turn_in"], c)
+            self.assertGreater(m["trail_m"], 10.0, (c["n"], m))
+            self.assertGreater(m["release_m"], 10.0, (c["n"], m))
+
+    def test_releasing_before_turn_in_is_flagged(self):
+        coach = with_reference()
+        d = S.default_driver()
+        d[2]["coast_m"] = 60.0   # brake, let go, coast into the turn
+        lines, _ = drive(coach, d, 2, seed=5)
+        cur = None
+        c3 = coach.corners[2]
+        self.assertIn(3, coach.last_tips, lines)
+        # the diagnosis mentions trail braking either as the main or 2nd cause
+        text = " ".join(lines)
+        self.assertIn("before turning into C3", text)
+
+    def test_abrupt_release_candidate(self):
+        coach = with_reference()
+        d = S.default_driver()
+        d[5]["taper_m"] = 0.0
+        samples, T = S.lap_samples(d, line_offset=0.01, seed=8)
+        lap, _ = E.build_lap(raw_from(samples), T, coach.track_len, coach.n)
+        c6 = coach.corners[5]
+        cur = lap.metrics(c6, coach.step)
+        ref = coach.pb.metrics(c6, coach.step)
+        self.assertLess(cur["release_m"], 6.0)
+        kinds = [t.kind for t in E.compare_corner(6, cur, ref, coach.step)]
+        self.assertIn("abrupt_release", kinds)
+
+    def test_every_tip_has_speech(self):
+        coach = with_reference()
+        d = S.default_driver()
+        d[2]["early_m"] = 30.0
+        drive(coach, d, 2, seed=5)
+        tip = coach.last_tips[3]
+        self.assertTrue(tip.say.startswith("Turn 3."), tip.say)
+        self.assertNotIn("~", tip.say)
+
+
+class ViewerExportTests(unittest.TestCase):
+    def read_js(self, path):
+        import json
+        with open(path) as f:
+            body = f.read()
+        self.assertTrue(body.startswith("dcLoad("), body[:40])
+        kind, rest = body[len("dcLoad("):].split(",", 1)
+        sid, payload = rest.split(",", 1) if not rest.startswith("null") else ("null", rest[5:])
+        return json.loads(kind), json.loads(sid), json.loads(payload.rstrip().rstrip(";").rstrip(")"))
+
+    def test_writer_produces_loadable_files(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            coach = E.Coach(S.TRACK_LEN)
+            w = E.ViewerWriter(tmp, "my car", "my/track", S.TRACK_LEN)
+            # out lap first
+            samples, T = S.lap_samples(S.default_driver(), line_offset=0.01)
+            coach.lap_completed(raw_from([s for s in samples if s["x"] > 1500]), T / 2, 1)
+            w.lap_done(coach)
+            drive(coach, S.default_driver(), 2)
+            w.lap_done(coach)
+            d = S.default_driver()
+            d[2]["early_m"] = 30.0
+            drive(coach, d, 3, seed=5)
+            w.lap_done(coach)
+
+            sdir = os.path.join(tmp, "data", w.sid)
+            self.assertIn("my_car_my_track", w.sid)
+            files = sorted(os.listdir(sdir))
+            self.assertEqual(files, ["lap_001.js", "lap_002.js", "lap_003.js",
+                                     "meta.json", "session.js"])
+            kind, sid, sess = self.read_js(os.path.join(sdir, "session.js"))
+            self.assertEqual((kind, sid), ("session", w.sid))
+            self.assertEqual(len(sess["corners"]), len(S.CORNERS))
+            self.assertEqual([l["status"] for l in sess["laps"]],
+                             ["incomplete", "reference", "compared"])
+            self.assertEqual(sess["pb"]["file"], "lap_002.js")
+            kind, sid, lap3 = self.read_js(os.path.join(sdir, "lap_003.js"))
+            self.assertEqual(lap3["n"], 3)
+            self.assertEqual(len(lap3["ch"]["x"]), coach.n)
+            self.assertEqual(lap3["tips"][0]["corner"], 3)
+            self.assertEqual(lap3["tips"][0]["apex"], coach.corners[2]["a"])
+            kind, sid, lap1 = self.read_js(os.path.join(sdir, "lap_001.js"))
+            self.assertNotIn("ch", lap1)
+            kind, sid, idx = self.read_js(os.path.join(tmp, "data", "sessions.js"))
+            self.assertEqual(kind, "sessions")
+            self.assertEqual(idx[0]["id"], w.sid)
+            self.assertEqual(idx[0]["laps"], 3)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_all_time_pb_written_once(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "pb.json")
+            c1 = E.Coach(S.TRACK_LEN, path)
+            drive(c1, S.default_driver(), 1)
+            c1.save()
+            c2 = E.Coach(S.TRACK_LEN, path)
+            c2.load()
+            w = E.ViewerWriter(tmp, "car", "track", S.TRACK_LEN)
+            w.write_session(c2)
+            kind, sid, pb = self.read_js(os.path.join(tmp, "data", w.sid, "pb.js"))
+            self.assertEqual(pb["status"], "pb")
+            self.assertTrue(pb["label"].startswith("All-time PB"))
+            self.assertEqual(len(pb["ch"]["x"]), c2.n)
+            self.assertNotEqual(max(pb["ch"]["x"]), min(pb["ch"]["x"]))
+        finally:
+            shutil.rmtree(tmp)
 
 
 class HelperTests(unittest.TestCase):

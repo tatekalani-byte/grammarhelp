@@ -1,0 +1,1 @@
+dcLoad("lap","20261218-142200_demo_car_sample_circuit",{"n":1,"time":29.558,"valid":true,"status":"incomplete","label":"","pb":false,"debrief":["Lap 1  0:29.558","Not analysed: incomplete lap (out lap or joined mid-lap)."],"tips":[]});
