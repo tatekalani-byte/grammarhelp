@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+apps/python/DriveCoach/data/
+apps/python/DriveCoach/reports/
